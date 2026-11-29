@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from html.parser import HTMLParser
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
@@ -689,6 +690,36 @@ def lock_project(project, pool, output, offline=False):
     initial = {path.name for path in pool.iterdir()}
     tags = set(sys_tags())
     (artifacts, observed, failures) = ({}, {}, [])
+    transport_failures = {}
+
+    def publisher_get(request):
+        address = request.full_url if isinstance(request, urllib.request.Request) else request
+
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = (response.read(), response.geturl())
+        except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                retryable = error.code in (408, 429, 500, 502, 503, 504)
+
+                error.close()
+            else:
+                reason = error.reason if isinstance(error, urllib.error.URLError) else error
+
+                if type(reason) is OSError:
+                    retryable = re.fullmatch(r"Tunnel connection failed: (502|503|504) [^\r\n]*", str(reason)) is not None
+                else:
+                    retryable = isinstance(reason, (TimeoutError, ConnectionError, IncompleteRead))
+
+            if retryable:
+                transport_failures[address] = error
+
+            raise
+
+        # Both catalog views share this upstream identity; another resource cannot recover it.
+        transport_failures.pop(address, None)
+
+        return result
 
     @lru_cache(maxsize=None)
     def cached(name, checksum):
@@ -751,11 +782,10 @@ def lock_project(project, pool, output, offline=False):
         address = source.listing_url(package)
 
         try:
-            with urllib.request.urlopen(urllib.request.Request(address, headers={"Accept": "text/html"}), timeout=30) as response:
-                parser = Links()
+            (data, base) = publisher_get(urllib.request.Request(address, headers={"Accept": "text/html"}))
+            parser = Links()
 
-                parser.feed(response.read().decode("utf-8"))
-                base = response.geturl()
+            parser.feed(data.decode("utf-8"))
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 error.close()
@@ -842,8 +872,7 @@ def lock_project(project, pool, output, offline=False):
                 parts = urlsplit(item["url"])
                 address = parts._replace(path=parts.path + ".metadata").geturl()
 
-                with urllib.request.urlopen(address, timeout=30) as response:
-                    data = response.read()
+                (data, _) = publisher_get(address)
 
                 if hint != "true":
                     (algorithm, expected) = hint.split("=", 1)
@@ -881,7 +910,13 @@ def lock_project(project, pool, output, offline=False):
             except (BrokenPipeError, ConnectionResetError):
                 pass  # uv can abandon an in-flight prefetch.
             except Exception as error:
-                failures.append(error)
+                for (address, failure) in transport_failures.items():
+                    if error.__cause__ is failure:
+                        transport_failures[address] = error
+
+                        break
+                else:
+                    failures.append(error)
 
                 try:
                     self.send_error(502, "Wheelhouse metadata request failed")
@@ -1012,6 +1047,8 @@ def lock_project(project, pool, output, offline=False):
             finally:
                 server.shutdown()
                 thread.join()
+
+        failures.extend(transport_failures.values())
 
         if failures:
             raise RuntimeError(str(failures[0])) from failures[0]
