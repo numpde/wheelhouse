@@ -57,14 +57,14 @@ licenses, and metadata; it does not include Python or uv. No host Python is
 needed for these Docker examples.
 
 With `curl` and `sha256sum` on the host, download the bundle from the pinned
-[v0.2.1 release](https://github.com/numpde/wheelhouse/releases/tag/v0.2.1) and
+[v0.2.2 release](https://github.com/numpde/wheelhouse/releases/tag/v0.2.2) and
 verify it against the recorded checksum below. Use a dedicated folder; these
 commands replace `wheelhouse.pyz` there:
 
 ```sh
-version=v0.2.1
+version=v0.2.2
 release="https://github.com/numpde/wheelhouse/releases/download/$version"
-expected_sha256=205c9341a5fa45969493256cf7e23cd41753ce8b297b99a5e2df406c4d06371e
+expected_sha256=fc1ad8e49a719576e132436dd5b91fb054265eb6e779c3c506469909c63fc981
 mkdir -p vendor/wheelhouse
 curl --fail --location "$release/wheelhouse.pyz" \
   --output vendor/wheelhouse/wheelhouse.pyz
@@ -139,7 +139,7 @@ creation without downloading wheel bytes or replacing the existing lock.
 
 ### Use a prepared wheel or a private candidate
 
-The following capabilities are included in the pinned v0.2.1 release.
+The following capabilities are included in the pinned v0.2.2 release.
 
 Bind a package to one wheel by declaring `wheel` (an HTTPS URL) and `sha256`,
 or `path` (a local wheel file) and `sha256`. These bindings are exclusive:
