@@ -13,8 +13,16 @@ operation_begin "$checkout" qualification tool tests.json
 run=$operation_record_run
 operation_call --controller 'capture Tool qualification source' untimed stdio \
     bash -c 'trap "" HUP INT TERM; exec "$@"' bash \
-    python3 -I -S -B "$tools/image_build.py" test-source "$checkout" "$run" tool "$endpoint"
+    python3 -I -S -B "$tools/image_build.py" test-source "$checkout" "$run"
+operation_call 'render Tool target' 30 stdio "${engine[@]}" compose --env-file /dev/null \
+    --project-directory "$run/inputs/repository" -f "$run/inputs/repository/compose/images.yaml" \
+    config --no-path-resolution --format json > "$run/inputs/test-profiles.json"
+operation_call 'select built Tool image' 30 stdio python3 -I -S -B \
+    "$tools/image_build.py" test-selection "$checkout" "$run" tool "$endpoint"
 read -r image < "$run/inputs/test-image.id"
+operation_metadata "$run/inputs/test-image.json" image inspect --format \
+    '{"id":{{json .Id}}}' "$image"
+operation_call 'record qualified Tool image' 30 stdio python3 -I -S -B "$tools/image_build.py" test-image "$run"
 source_tree=$run/inputs/repository
 operation_host_identity "$(dirname -- "$tools")" "$image" python "$(id -u)" "$(id -g)"
 mkdir "$run/outputs" "$run/outputs/trial"
