@@ -24,12 +24,14 @@ import urllib.error
 import urllib.request
 import zipfile
 from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from html.parser import HTMLParser
 from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import tomli_w
@@ -37,7 +39,7 @@ from packaging.dependency_groups import resolve_dependency_groups
 from packaging.markers import default_environment
 from packaging.metadata import Metadata, parse_email
 from packaging.pylock import PackageWheel, Pylock, is_valid_pylock_path
-from packaging.requirements import Requirement
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.tags import sys_tags
 from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
@@ -106,19 +108,25 @@ def target_environment(extra=()):
     return {**result, "abi": sysconfig.get_config_var("SOABI")}
 
 
-def marker_fields(marker):
-    """Inspect the public marker representation without treating literals as variables."""
+def marker_variables(marker) -> set[str]:
+    """Inspect public marker syntax without mistaking quoted literals for variables."""
 
     if marker is None:
         return set()
 
-    names = set(default_environment())
+    names = set(default_environment()) | {"extra", "extras", "dependency_groups"}
 
     return {
         item.string
         for item in tokenize.generate_tokens(io.StringIO(str(marker)).readline)
         if (item.type == token.NAME) and (item.string in names)
     }
+
+
+def marker_fields(marker):
+    """Record only environment fields whose values contribute to target identity."""
+
+    return marker_variables(marker).intersection(default_environment())
 
 
 def validate_wheel_filename(filename):
@@ -171,14 +179,37 @@ def validate_metadata(content, filename):
 
 
 @contextmanager
-def wheel_file(path, digest=None, directory_fd=None):
-    """Open a regular wheel and, when requested, verify its bytes before reading it."""
+def regular_file(path: Path | str, directory_fd: int | None = None) -> Iterator[BinaryIO]:
+    """Refuse links and special files before reading operator-supplied bytes."""
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
 
-    with os.fdopen(descriptor, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError(f"{path=!s}: expected a regular wheel file")
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError(f"{path=!s}: expected a regular file")
 
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(descriptor)
+
+
+def lock_input(path: Path) -> bytes:
+    """Capture a declaration once; 8 MiB bounds issued locks without reading devices."""
+
+    with regular_file(path) as stream:
+        content = stream.read(8 * 1024 * 1024 + 1)
+
+    if len(content) > (8 * 1024 * 1024):
+        raise ValueError(f"Cannot read lock input {path=!s}: exceeds the 8 MiB limit")
+
+    return content
+
+
+@contextmanager
+def wheel_file(path, digest=None, directory_fd=None):
+    """Open a regular wheel and, when requested, verify its bytes before reading it."""
+
+    with regular_file(path, directory_fd) as stream:
         if digest is not None:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -397,9 +428,9 @@ def registry_wheels(package):
     return package.wheels
 
 
-def load_locked(lock):
-    """Validate mandatory evidence for every permitted wheel before selection."""
-    envelope = json.loads(lock.read_text(encoding="utf-8"))
+def read_locked(lock, *, require_target=True):
+    """Validate a lock's artifact declarations; seed versions need no installation selection."""
+    envelope = json.loads(lock_input(lock))
 
     if envelope["wheelhouse-lock"] != 1:
         raise ValueError("Unsupported wheelhouse lock version")
@@ -407,7 +438,7 @@ def load_locked(lock):
     target = envelope["target"]
     expected_target = target_environment(target)
 
-    if target != expected_target:
+    if require_target and (target != expected_target):
         differing = sorted(
             key
             for key in target.keys() | expected_target.keys()
@@ -444,6 +475,13 @@ def load_locked(lock):
 
             if not _sha256_text(digest) or not _sha256_text(evidence.get(digest)):
                 raise ValueError(f"{name=!s} from {wheel.url or wheel.path=!s}: required artifact hash or metadata evidence is absent")
+
+    return (envelope, document)
+
+
+def load_locked(lock):
+    """Select installation artifacts only after admitting the current target."""
+    (envelope, document) = read_locked(lock)
 
     return (envelope, document, list(document.select()))
 
@@ -739,19 +777,128 @@ def read_project(
     return (requirement_lines, package_sources, marker_names)
 
 
-def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...] = ()):
+@dataclass(frozen=True)
+class PackageConstraint:
+    """Keep an issued requirement and its permitted artifact hashes together."""
+
+    requirement: Requirement
+    hashes: frozenset[str]
+
+
+def read_constraints(constraints_file: Path) -> dict[str, PackageConstraint]:
+    """Read hashed requirement stanzas, never resolver options or source directives."""
+    issued_constraints: dict[str, PackageConstraint] = {}
+    continuation: list[str] = []
+
+    for (line_number, physical_line) in enumerate(lock_input(constraints_file).decode("utf-8").splitlines(), 1):
+        constraint_line = physical_line.strip()
+
+        if (not constraint_line) or constraint_line.startswith("#"):
+            continue
+
+        continuation.append(constraint_line.removesuffix("\\").rstrip())
+
+        if constraint_line.endswith("\\"):
+            continue
+
+        requirement_stanza = " ".join(continuation)
+
+        continuation.clear()
+        matched_stanza = re.fullmatch(r"(.+?)((?:\s+--hash=sha256:[0-9a-f]{64})+)", requirement_stanza)
+
+        if matched_stanza is None:
+            raise ValueError(f"Cannot read constraints {constraints_file=!s} at {line_number=}: expected a requirement followed by SHA-256 hashes")
+
+        try:
+            issued_requirement = Requirement(matched_stanza[1])
+        except InvalidRequirement as error:
+            raise ValueError(
+                f"Cannot read constraints {constraints_file=!s} at {line_number=}: invalid named requirement"
+            ) from error
+
+        package_name = canonicalize_name(issued_requirement.name)
+
+        if issued_requirement.url or issued_requirement.extras or (not issued_requirement.specifier):
+            raise ValueError(f"Cannot constrain {package_name=!s}: require a named version constraint without extras or a direct URL")
+
+        if package_name in issued_constraints:
+            raise ValueError(f"Cannot read constraints {constraints_file=!s}: repeated package {package_name=!s}")
+
+        if marker_variables(issued_requirement.marker) - set(default_environment()):
+            raise ValueError(f"Cannot constrain {package_name=!s}: use environment markers, not extra or dependency-group markers")
+
+        issued_constraints[package_name] = PackageConstraint(
+            issued_requirement,
+            frozenset(re.findall(r"--hash=sha256:([0-9a-f]{64})", matched_stanza[2])),
+        )
+
+    if continuation:
+        raise ValueError(f"Cannot read constraints {constraints_file=!s}: unfinished continuation")
+
+    return issued_constraints
+
+
+def lock_project(
+    project: Path | str,
+    pool: Path | str,
+    output: Path | str,
+    offline: bool = False,
+    *,
+    groups: tuple[str, ...] = (),
+    constraints: Path | None = None,
+    seed_lock: Path | None = None,
+    upgrade_packages: tuple[str, ...] = (),
+) -> dict[str, str | int]:
     """Give uv metadata and two views of each declared publisher; never wheel bytes."""
     (project, pool, output) = map(Path, (project, pool, output))
     groups = tuple(dict.fromkeys(canonicalize_name(group, validate=True) for group in groups))
     (requirements, sources, marker_names) = read_project(project, groups=groups)
+    declared_constraints = read_constraints(Path(constraints)) if constraints is not None else {}
+
+    active_constraints = {
+        name: constraint
+        for (name, constraint) in declared_constraints.items()
+        if (constraint.requirement.marker is None) or constraint.requirement.marker.evaluate()
+    }
+
+    upgrades = [canonicalize_name(name, validate=True) for name in upgrade_packages]
+
+    if len(upgrades) != len(set(upgrades)):
+        raise ValueError("Choose each package to upgrade only once")
+
+    if upgrades and (seed_lock is None):
+        raise ValueError("Selected upgrades require --seed-lock to preserve other prior preferences")
+
+    seed_document = None
+
+    if seed_lock is not None:
+        (seed_envelope, seed_document) = read_locked(Path(seed_lock), require_target=False)
+
+        if set(seed_envelope.get("groups", [])) != set(groups):
+            raise ValueError("The seed lock must select the same dependency groups as this resolution")
+
+        unknown_upgrades = set(upgrades) - {package.name for package in seed_document.packages}
+
+        if unknown_upgrades:
+            raise ValueError(f"Cannot upgrade packages absent from the seed lock: {sorted(unknown_upgrades)=!r}")
 
     if output.resolve().is_relative_to(pool.resolve()):
         raise ValueError("Write the project lock outside the shared wheelhouse")
 
     inputs = {project.resolve()} | {source.path.resolve() for source in sources.values() if source.path is not None}
 
+    if constraints is not None:
+        inputs.add(Path(constraints).resolve())
+
     if output.resolve() in inputs:
-        raise ValueError("Write the project lock separately from its project and local wheel inputs")
+        raise ValueError("Write the project lock separately from its project, constraints and local wheel inputs")
+
+    if output.exists() or output.is_symlink():
+        if not stat.S_ISREG(output.lstat().st_mode):
+            raise ValueError(f"Cannot replace lock output {output=!s}: expected a regular file")
+
+        if any((path.exists() and output.samefile(path)) for path in inputs):
+            raise ValueError("The lock output must not alias an input through a hard link")
 
     initial = {path.name for path in pool.iterdir()}
     tags = set(sys_tags())
@@ -916,6 +1063,20 @@ def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...
 
         return entries
 
+    def permitted_candidates(package: str) -> list[tuple[str, dict]]:
+        """Apply issued artifact constraints before uv can choose a candidate."""
+        constraint = active_constraints.get(package)
+
+        return [
+            (token, attributes)
+            for (token, attributes) in page(package)
+            if
+            (
+                (constraint is None) or
+                ((artifacts[token]["sha256"] in constraint.hashes) and constraint.requirement.specifier.contains(artifacts[token]["version"], prereleases=True))
+            )
+        ]
+
     @lru_cache(maxsize=None)
     def metadata(token):
         item = artifacts[token]
@@ -999,7 +1160,7 @@ def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...
                 package = canonicalize_name(package, validate=True)
                 links = []
 
-                for (token, attrs) in page(package):
+                for (token, attrs) in permitted_candidates(package):
                     item = artifacts[token]
                     (filename, checksum) = (item["name"], item["sha256"])
 
@@ -1070,6 +1231,30 @@ def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...
 
         sanitized.write_text("\n".join(requirements) + "\n")
         raw = work / "pylock.toml"
+        selection_arguments: list[str] = []
+
+        if declared_constraints:
+            sanitized_constraints = work / "constraints.txt"
+
+            sanitized_constraints.write_text(
+                "\n".join(
+                    (
+                        str(item.requirement)
+                        for item in declared_constraints.values()
+                    )
+                ) + "\n"
+            )
+
+            selection_arguments.extend(("--constraint", str(sanitized_constraints)))
+
+        if seed_document is not None:
+            # uv reads its existing output as soft version preferences, not pins.
+            # The final admission below still requires newly observed metadata
+            # and this invocation's loopback artifacts for every selected wheel.
+            raw.write_text(tomli_w.dumps(seed_document.to_dict()))
+
+        for name in upgrades:
+            selection_arguments.extend(("--upgrade-package", name))
 
         # Metadata was already serialized; serve it without one waiting thread per request.
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -1117,6 +1302,7 @@ def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...
                         "--quiet",  # Keep resolver progress out of the tool's JSON output.
                         "--output-file",  # Select uv's native lock output by its pylock.toml filename.
                         str(raw),  # Stage the result before validating and restoring publisher URLs.
+                        *selection_arguments,
                     ],
                     cwd=work,
                     env=environment,
@@ -1186,6 +1372,14 @@ def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...
                 if (wheel.hashes.get("sha256") != checksum) or (checksum is None):
                     raise ValueError(f"uv artifact hash disagrees with publisher for {item['name']=!s}")
 
+                constraint = active_constraints.get(name)
+
+                if (
+                    (constraint is not None) and
+                    ((checksum not in constraint.hashes) or (not constraint.requirement.specifier.contains(package.version, prereleases=True)))
+                ):
+                    raise ValueError(f"Resolved wheel violates issued constraints for {name=!s} {package.version=!s}")
+
                 wheels.append(
                     replace(
                         wheel,
@@ -1201,6 +1395,10 @@ def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...
                 evidence[checksum] = expected
 
             packages.append(replace(package, index=index, wheels=wheels))
+
+        for package in packages:
+            if package.name in declared_constraints:
+                marker_names.update(marker_fields(declared_constraints[package.name].requirement.marker))
 
         envelope = {
             "wheelhouse-lock": 1,
@@ -1249,6 +1447,25 @@ def main(argv=None):
             )
 
             command.add_argument(
+                "--constraints",
+                type=Path,
+                help="Constrain versions and wheel hashes using an issued hashed requirements file",
+            )
+
+            command.add_argument(
+                "--seed-lock",
+                type=Path,
+                help="Prefer compatible versions from this previous Wheelhouse lock"
+            )
+
+            command.add_argument(
+                "--upgrade-package",
+                action="append",
+                default=[],
+                help="Upgrade this seeded package while retaining other compatible preferences; repeat as needed",
+            )
+
+            command.add_argument(
                 "--project",
                 type=Path,
                 required=True
@@ -1287,7 +1504,9 @@ def main(argv=None):
                 parser.error("Source preparation requires --project and --package together")
 
             if (arguments.lock is not None) or (arguments.local_lock is not None):
-                parser.error("Source preparation does not accept --lock or --local-lock; acquire that environment through its lock separately")
+                parser.error(
+                    "Source preparation does not accept --lock or --local-lock; acquire that environment through its lock separately"
+                )
         elif arguments.lock is None:
             parser.error("acquire requires --lock or --project and --package")
 
@@ -1300,7 +1519,10 @@ def main(argv=None):
                 arguments.pool,
                 arguments.lock,
                 arguments.offline,
-                groups=tuple(arguments.group)
+                groups=tuple(arguments.group),
+                constraints=arguments.constraints,
+                seed_lock=arguments.seed_lock,
+                upgrade_packages=tuple(arguments.upgrade_package),
             )
         else:
             result = consume(

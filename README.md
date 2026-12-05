@@ -155,6 +155,30 @@ group selection belongs to environment locking. Acquire and check that
 environment through its resulting lock. A refused group leaves an existing
 lock unchanged, and CLI diagnostics preserve the underlying library cause.
 
+### Constrain or update a lock in the development source
+
+These options are also development-source capabilities, absent from v0.2.2.
+`lock --constraints FILE` applies an issued hashed requirements file. Each named
+version constraint must have at least one `--hash=sha256:...` value; pip-style
+backslash continuations and environment markers are supported. Both the version
+and selected wheel's hash must satisfy an active constraint. Constraints do not
+add packages to the project. Source/index directives, includes, direct URLs,
+extras and context-dependent extra/group markers are refused. The resolver
+receives sanitized version constraints; it never interprets the original file
+as instructions to contact another source.
+
+`lock --seed-lock PREVIOUS` prefers compatible versions from a previous
+Wheelhouse lock with the same selected groups. It resolves again for the current
+target and declared sources, verifying current wheel hashes and metadata; old
+artifact identities are not reused. Incompatible prior versions can change.
+Add `--upgrade-package NAME` to upgrade a selected package while retaining other
+compatible preferences; repeat it for multiple packages. Selected upgrades
+require a seed and names present in it. The seed can be the output lock itself:
+its bytes are captured before resolution, and a failed resolution leaves the
+old file intact. An existing output must be a regular file and cannot alias the
+project, constraints or local wheel inputs. Constraint and seed input files are
+regular files limited to 8 MiB; final symlinks and special files are rejected.
+
 ### Use a prepared wheel or a private candidate
 
 The following capabilities are included in the pinned v0.2.2 release.
