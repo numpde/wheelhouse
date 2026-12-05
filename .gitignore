@@ -1,2 +1,5 @@
 .idea/
 dist/
+tmp/
+__pycache__/
+*.pyc

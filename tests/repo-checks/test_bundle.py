@@ -13,33 +13,33 @@ from tools.build_bundle import build
 
 class BundleTests(unittest.TestCase):
     def test_reproducible_bundle_runs_without_site_packages(self):
-        source = Path(__file__).resolve().parents[2]
-        first = io.BytesIO()
-        second = io.BytesIO()
+        source_directory = Path(__file__).resolve().parents[2]
+        first_bundle = io.BytesIO()
+        second_bundle = io.BytesIO()
 
-        build(source, first)
-        build(source, second)
-        self.assertEqual(first.getvalue(), second.getvalue())
+        build(source_directory, first_bundle)
+        build(source_directory, second_bundle)
+        self.assertEqual(first_bundle.getvalue(), second_bundle.getvalue())
 
-        with zipfile.ZipFile(first) as archive:
+        with zipfile.ZipFile(first_bundle) as bundle_archive:
             self.assertEqual(
-                (source / 'wheelhouse.py').read_bytes(),
-                archive.read('wheelhouse.py'),
+                (source_directory / 'wheelhouse.py').read_bytes(),
+                bundle_archive.read('wheelhouse.py'),
             )
 
-            self.assertIn('packaging/__init__.py', archive.namelist())
-            self.assertIn('tomli_w/__init__.py', archive.namelist())
+            self.assertIn('packaging/__init__.py', bundle_archive.namelist())
+            self.assertIn('tomli_w/__init__.py', bundle_archive.namelist())
 
-        with tempfile.TemporaryDirectory() as temporary:
-            bundle = Path(temporary) / 'wheelhouse.pyz'
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            bundle_path = Path(temporary_directory) / 'wheelhouse.pyz'
 
-            bundle.write_bytes(first.getvalue())
+            bundle_path.write_bytes(first_bundle.getvalue())
 
-            result = subprocess.run(
-                [sys.executable, '-I', '-S', str(bundle), '--help'],
+            execution = subprocess.run(
+                [sys.executable, '-I', '-S', str(bundle_path), '--help'],
                 capture_output=True,
                 text=True,
                 check=True,
             )
 
-            self.assertIn('acquire', result.stdout)
+            self.assertIn('acquire', execution.stdout)

@@ -1,0 +1,19 @@
+services:
+  unit:
+    image: "${TEST_IMAGE:?Select the built tool image}"
+    user: "${TEST_UID:?}:${TEST_GID:?}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    pids_limit: 64
+    mem_limit: 4g
+    cpus: 2
+    tmpfs: [/tmp:rw,nosuid,nodev,size=3g]
+    environment:
+      PYTHONPATH: /source
+    volumes:
+      - "${TEST_CHECKOUT:?}:/source:ro"
+    working_dir: /source/tests
+    entrypoint: [python]
+    command: [-B, /shared-test-suite.py, unit, --top-level, ., --pattern, "${TEST_PATTERN:?}", --workers, "${TEST_WORKERS:?}"]

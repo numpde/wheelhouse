@@ -5,8 +5,6 @@ import tempfile
 import unittest
 import pathlib
 
-from . import sources
-
 
 _GUIDANCE = "Keep each paragraph or list item on one source line; remove hard wrapping."
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
@@ -122,10 +120,8 @@ class ReleaseNotesTests(unittest.TestCase):
             )
 
             (root / "notes/other.md").write_text(
-                (
-                    "not\n"
-                    "scoped\n"
-                ),
+                ("not\n"
+                    "scoped\n"),
                 encoding="utf-8",
             )
 
@@ -135,6 +131,6 @@ class ReleaseNotesTests(unittest.TestCase):
             )
 
     def test_all_versioned_release_notes_have_one_line_blocks(self):
-        findings = scan_release_notes(sources.ROOT)
+        findings = scan_release_notes(pathlib.Path(__file__).resolve().parents[2])
 
         self.assertEqual([], findings, msg="\n".join(findings))

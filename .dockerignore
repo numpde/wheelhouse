@@ -1,6 +1,7 @@
 *
 !Dockerfile
-!requirements.txt
+!pyproject.toml
+!wheelhouse.lock
 !wheelhouse.py
 !tools/
 !tools/build_bundle.py

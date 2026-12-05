@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Publish the tested bundle from a frozen commit; failed drafts stay inspectable.
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $# == 4 ]] || { printf '%s\n' 'Usage: publish.sh ROOT CAPTURED_SOURCE ARTIFACTS REVISION' >&2; exit 2; }
+checkout=$1
+source_tree=$2
+artifacts=$3
+commit=$4
+cd -- "$checkout"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-docker_host=$1
 checkout_status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
 [[ -z $checkout_status ]] || fail 'Commit pending changes before publishing.'
 command -v gh >/dev/null || fail 'Install and authenticate the GitHub CLI before publishing.'
-commit=$(git rev-parse HEAD)
+[[ $(git rev-parse HEAD) == "$commit" ]] || fail 'The checkout moved after qualification source capture.'
 repository=numpde/wheelhouse
 origin=$(git remote get-url --push origin)
 case "$origin" in
@@ -33,37 +37,21 @@ git show-ref --verify --quiet "refs/tags/$tag" && fail "Tag $tag already exists 
 remote_tags=$(git ls-remote --tags origin "refs/tags/$tag")
 [[ -z $remote_tags ]] || fail "Tag $tag already exists remotely; published versions must not be replaced."
 
-scratch=$(mktemp -d -t wheelhouse-release.XXXXXXXX)
-finish() {
-    status=$?
-    if [[ $status == 0 ]]; then
-        rm -rf -- "$scratch"
-    else
-        printf 'Release failed; retained inputs and log: %s\n' "$scratch" >&2
-        printf 'Inspect any remote release and tag before retrying.\n' >&2
-    fi
-}
-trap finish EXIT
-mkdir "$scratch/source"
-git archive "$commit" | tar -x -C "$scratch/source"
-printf 'Qualifying %s from %s (%s); log: %s/qualification.log\n' "$tag" "$note" "$commit" "$scratch"
-if ! bash "$scratch/source/make/run.sh" test "$docker_host" \
-    > "$scratch/qualification.log" 2>&1; then
-    tail -n 40 "$scratch/qualification.log" >&2
-    fail 'Release tests failed; nothing was published.'
-fi
-artifacts=$scratch/source/dist
+# Qualification and resource retirement belong to maintain.sh's shared operation.
+# These are the exact retained bytes from its captured source and offline build.
 (cd "$artifacts" && sha256sum --check SHA256SUMS)
+[[ $(git show "$commit:$note") == "$(cat "$source_tree/$note")" ]] \
+    || fail 'Captured release note differs from the selected commit.'
 
 # Push only the named tag. A pre-existing or conflicting tag fails without force.
 git tag -a "$tag" "$commit" -m "Release $tag"
 git push origin "refs/tags/$tag"
 gh release create "$tag" --repo "$repository" --verify-tag --draft \
-    --title "Wheelhouse $tag" --notes-file "$scratch/source/$note" \
+    --title "Wheelhouse $tag" --notes-file "$source_tree/$note" \
     "$artifacts/wheelhouse.pyz" "$artifacts/SHA256SUMS"
-gh release download "$tag" --repo "$repository" --dir "$scratch/downloaded"
+gh release download "$tag" --repo "$repository" --dir "$artifacts/downloaded"
 for name in wheelhouse.pyz SHA256SUMS; do
-    cmp -- "$artifacts/$name" "$scratch/downloaded/$name" \
+    cmp -- "$artifacts/$name" "$artifacts/downloaded/$name" \
         || fail "Uploaded $name differs from the tested file; draft remains unpublished."
 done
 gh release edit "$tag" --repo "$repository" --draft=false

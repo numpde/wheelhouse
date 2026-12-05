@@ -1,1 +1,0 @@
-header = "mode=live"  # machine-string: the protocol defines mode=live as a literal field, not a Python variable.

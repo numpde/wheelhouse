@@ -52,7 +52,7 @@ starts after those inputs are ready.
 
 Use this route if you already have a local Linux target image providing `sh`,
 Python, and uv on `PATH`. The tested versions are Python 3.13.18 and uv 0.10.0,
-pinned in [Dockerfile](Dockerfile). The bundle includes its Python dependencies,
+pinned in [compose/images.yaml](compose/images.yaml). The bundle includes its Python dependencies,
 licenses, and metadata; it does not include Python or uv. No host Python is
 needed for these Docker examples.
 
@@ -89,20 +89,32 @@ skip the clone and `cd` commands:
 ```sh
 git clone https://github.com/numpde/wheelhouse.git
 cd wheelhouse
-make image DOCKER_CONTEXT="$context"
+pool="$HOME/Downloads/wheelhouse"
+make packages/tool PROFILE=tool WHEELHOUSE="$pool" DOCKER_CONTEXT="$context" NETWORK_INTERFACE=<WLAN>
+make packages/lock PROFILE=tool WHEELHOUSE="$pool" DOCKER_CONTEXT="$context" NETWORK_INTERFACE=<WLAN>
+make packages/acquire PROFILE=tool WHEELHOUSE="$pool" DOCKER_CONTEXT="$context" NETWORK_INTERFACE=<WLAN>
+make build PROFILE=tool WHEELHOUSE="$pool" DOCKER_CONTEXT="$context"
 make package DOCKER_CONTEXT="$context"
 image=wheelhouse:proof
-bundle="$PWD/dist/wheelhouse.pyz"
 ```
 
-`image` explicitly prepares the pinned tools environment. `package` reads the
-current checkout source and writes `dist/wheelhouse.pyz` and `dist/SHA256SUMS`
-offline in that prepared image; it never builds or pulls an image implicitly.
-Repackaging replaces those outputs. The image provides Python
-and uv for the demonstration; it does not build or deploy your application.
-For application use, prepare your own target image with Python and uv as
-described above, then set `image` to its name before running `lock` below.
-Keep `image=wheelhouse:proof` to follow this demonstration.
+The shared source owner must first be acquired into `make/bootstrap/acquisition`.
+Its issued pin and manifest define that distribution. The bootstrap Tool pin in
+`builds/wheelhouse-release.json` identifies an already public v0.2.0 bundle. It
+resolves the initial base-only maintainer environment without a seed lock; it
+cannot use the new group, constraint or prior-selection options. Publish the
+qualified new Tool before updating consumers to those options. After publication,
+update this bootstrap pin normally before resolving an existing selection again.
+
+One `pyproject.toml` owns dependency intent; `wheelhouse.lock` is its generated
+complete selection. The shared builder creates the offline installed environment.
+The Dockerfile assembles only Tool source and the pinned uv executable.
+
+`package` captures current source and selects the exact image from its retained
+build record. It writes `outputs/wheelhouse.pyz` and `outputs/SHA256SUMS` in the
+printed dated qualification record. Set `bundle` to that exact reported path;
+there is no mutable `dist` or latest-output alias. It neither builds nor pulls an
+image implicitly. The selected image supplies Python and uv for the examples.
 
 ## Declare your project's dependencies
 
@@ -355,22 +367,22 @@ online destination can instead acquire missing wheels from their locked URLs.
 
 From a checkout, run `make` to list workflows. Pass `DOCKER_CONTEXT` explicitly,
 or omit it to choose at the terminal; environment values never select it.
-The Make entrypoint and input selection are copied and adapted from ChefNMR2.
+The Make front door and literal input selection use the released shared host owner.
 
 ```sh
-make test DOCKER_CONTEXT="$context"
+make proof DOCKER_CONTEXT="$context" NETWORK_INTERFACE=<WLAN>
 ```
 
-This builds the tools image and bundle, runs repository and artifact checks,
+This uses the previously built Tool image, constructs the bundle, runs repository and artifact checks,
 acquires Requests and NumPy online, and installs them in a fresh container with
-networking disabled. Temporary containers and the test volume are removed.
+networking disabled. Workers retire through the shared owner; the acquisition pool and its verified outputs remain in the dated qualification record.
 Image preparation may use the network; packaging and repository checks run
 offline. The individual test targets are:
 
 ```sh
 make tests/repo-checks DOCKER_CONTEXT="$context"
 make tests/unit DOCKER_CONTEXT="$context"
-make tests/integration DOCKER_CONTEXT="$context"
+make tests/integration DOCKER_CONTEXT="$context" NETWORK_INTERFACE=<WLAN>
 ```
 
 ## Publish a release
@@ -384,7 +396,7 @@ and untracked files, even when Git configuration hides them. Ignored build outpu
 may remain. Commit the source and notes, then run:
 
 ```sh
-make publish/release DOCKER_CONTEXT="$context"
+make publish/release DOCKER_CONTEXT="$context" NETWORK_INTERFACE=<WLAN>
 ```
 
 The highest version in the release-note filenames determines the tag; for
@@ -393,11 +405,11 @@ numerically, independently of note numbering. Each version must have one note.
 If the newest version is already tagged, write a note for the next version;
 the lane never falls back to an older untagged note.
 
-This publishes publicly to `numpde/wheelhouse`. The lane exports the clean
-commit to a temporary directory, builds and tests the bundle there, pushes the
+This publishes publicly to `numpde/wheelhouse`. The lane captures the clean
+commit into its dated operation, builds and tests the bundle there, pushes the
 release tag, and uploads `wheelhouse.pyz` and `SHA256SUMS` to a draft release.
 It downloads those assets and compares them with the tested files before making
-the release public. The tools image must match the target used by the tests.
+the release public. Qualification, logs and artifacts remain in the common dated record; the shared operation owns resource retirement and final publication. The Tool image must match the target used by the tests.
 
 The lane does not rebuild between testing and uploading. Existing tags are
 rejected, and assets are never replaced. On failure it reports the retained

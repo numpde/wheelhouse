@@ -1,55 +1,94 @@
-"""Write a deterministic zipapp using the image's hash-pinned dependencies."""
+"""Construct the standalone Tool from its checked, installed environment."""
 
+import hashlib
 import importlib.metadata
 from pathlib import Path
 import sys
+from typing import BinaryIO
 import zipfile
 
-from packaging.requirements import Requirement
+import wheelhouse
 
 
-def build(source, output):
-    """Bundle declared dependencies, including their metadata and license files."""
+def build(source_directory: Path, bundle_stream: BinaryIO) -> None:
+    """Include the complete selection, verifying installed versions and metadata."""
+    (declared_requirements, _, _) = wheelhouse.read_project(source_directory / 'pyproject.toml')
+    (locked_environment, locked_selection) = wheelhouse.read_locked(source_directory / 'wheelhouse.lock')
+    selected_packages = {locked_package.name: locked_package for locked_package in locked_selection.packages}
 
-    members = {
-        'wheelhouse.py': (source / 'wheelhouse.py').read_bytes(),
-        '__main__.py': (
-            b'from wheelhouse import main\n'
-            b'raise SystemExit(main())\n'
-        ),
-    }
+    for requirement_text in declared_requirements:
+        declared_requirement = wheelhouse.Requirement(requirement_text)
 
-    for line in (source / 'requirements.txt').read_text().splitlines():
-        if (not line.strip()) or line.startswith(' '):
+        if declared_requirement.marker and not declared_requirement.marker.evaluate():
             continue
 
-        requirement = Requirement(line.rstrip(' \\'))
-        distribution = importlib.metadata.distribution(requirement.name)
+        selected_package = selected_packages.get(wheelhouse.canonicalize_name(declared_requirement.name))
 
-        if distribution.version not in requirement.specifier:
-            raise ValueError(f'Installed dependency does not match {requirement=!s}')
+        if not (
+            selected_package and declared_requirement.specifier.contains(selected_package.version, prereleases=True)
+        ):
+            raise ValueError(f'Cannot bundle Tool: complete lock does not satisfy {requirement_text!r}')
 
-        for entry in distribution.files:
-            member_name = entry.as_posix()
+    bundle_members = {
+        'wheelhouse.py': (source_directory / 'wheelhouse.py').read_bytes(),
+        '__main__.py': b'from wheelhouse import main\n'
+            b'raise SystemExit(main())\n',
+    }
 
-            if (entry.suffix == '.pyc') or ('__pycache__' in entry.parts):
+    for selected_package in locked_selection.packages:
+        installed_distribution = importlib.metadata.distribution(selected_package.name)
+
+        if not (installed_distribution.version == str(selected_package.version)):
+            raise ValueError(f'Cannot bundle {selected_package.name}: installed version differs from the complete lock')
+
+        if not installed_distribution.files:
+            raise ValueError(f'Cannot bundle {selected_package.name}: installed file inventory is missing')
+
+        metadata_members = [
+            installed_member
+            for installed_member in installed_distribution.files
+            if (installed_member.name == 'METADATA') and installed_member.parent.name.endswith('.dist-info')
+        ]
+
+        if not (len(metadata_members) == 1):
+            raise ValueError(f'Cannot bundle {selected_package.name}: expected exactly one installed METADATA file')
+
+        metadata_digest = (
+            hashlib
+            .sha256(
+                installed_distribution.locate_file(metadata_members[0]).read_bytes()
+            )
+            .hexdigest()
+        )
+
+        if not all(
+            (locked_environment['metadata'][wheel.hashes['sha256']] == metadata_digest)
+            for wheel in selected_package.wheels
+        ):
+            raise ValueError(f'Cannot bundle {selected_package.name}: installed metadata differs from verified wheel metadata')
+
+        for distribution_member in installed_distribution.files:
+            member_name = distribution_member.as_posix()
+
+            if (distribution_member.suffix == '.pyc') or ('__pycache__' in distribution_member.parts):
                 continue
 
-            if entry.is_absolute() or ('..' in entry.parts):
-                raise ValueError(f'Cannot bundle a dependency file outside its package: {entry=!s}')
+            if not (not distribution_member.is_absolute() and ('..' not in distribution_member.parts)):
+                raise ValueError(f'Cannot bundle {selected_package.name}: installed file escapes its package: {distribution_member}')
 
-            if member_name in members:
-                raise ValueError(f'Duplicate bundle member: {member_name=}')
+            if not (member_name not in bundle_members):
+                raise ValueError(f'Cannot bundle {selected_package.name}: duplicate member {member_name}')
 
-            members[member_name] = distribution.locate_file(entry).read_bytes()
+            bundle_members[member_name] = installed_distribution.locate_file(distribution_member).read_bytes()
 
-    with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_STORED) as archive:
-        for (member_name, content) in sorted(members.items()):
-            entry = zipfile.ZipInfo(member_name, (1980, 1, 1, 0, 0, 0))
-            entry.external_attr = 0o644 << 16
+    with zipfile.ZipFile(bundle_stream, 'w', compression=zipfile.ZIP_STORED) as bundle_archive:
+        for (member_name, member_bytes) in sorted(bundle_members.items()):
+            archive_member = zipfile.ZipInfo(member_name, (1980, 1, 1, 0, 0, 0))
+            archive_member.external_attr = 0o644 << 16
 
-            archive.writestr(entry, content)
+            bundle_archive.writestr(archive_member, member_bytes)
 
 
 if __name__ == '__main__':
-    build(Path('/opt/wheelhouse'), sys.stdout.buffer)
+    with Path(sys.argv[1]).open('xb') as bundle_stream:
+        build(Path(sys.argv[2]), bundle_stream)
