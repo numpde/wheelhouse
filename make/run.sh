@@ -15,10 +15,21 @@ build_image() {
     "${docker[@]}" build --tag "$image" .
 }
 
+require_image() {
+    if image=$("${docker[@]}" image inspect "$image" --format '{{.Id}}'); then :; else
+        printf '%s\n' 'Prepare the pinned tool environment with make image before running package or test lanes.' >&2
+        exit 2
+    fi
+    [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+}
+
 package() (
     mkdir -p dist
     trap 'rm -f dist/wheelhouse.pyz.tmp' EXIT
     "${docker[@]}" run --rm --pull never --network none --read-only \
+        --mount "type=bind,src=$PWD/wheelhouse.py,dst=/opt/wheelhouse/wheelhouse.py,readonly" \
+        --mount "type=bind,src=$PWD/requirements.txt,dst=/opt/wheelhouse/requirements.txt,readonly" \
+        --mount "type=bind,src=$PWD/tools/build_bundle.py,dst=/opt/wheelhouse/build_bundle.py,readonly" \
         --entrypoint python "$image" -B /opt/wheelhouse/build_bundle.py \
         > dist/wheelhouse.pyz.tmp
     mv dist/wheelhouse.pyz.tmp dist/wheelhouse.pyz
@@ -54,11 +65,11 @@ integration_tests() (
 
 case $lane in
     image) build_image ;;
-    package) build_image; package ;;
-    tests/repo-checks) build_image; repo_checks ;;
-    tests/unit) build_image; package; unit_tests ;;
-    tests/integration) build_image; package; integration_tests ;;
-    test) build_image; repo_checks; package; unit_tests; integration_tests ;;
+    package) require_image; package ;;
+    tests/repo-checks) require_image; repo_checks ;;
+    tests/unit) require_image; package; unit_tests ;;
+    tests/integration) require_image; package; integration_tests ;;
+    test) require_image; repo_checks; package; unit_tests; integration_tests ;;
     publish/release) bash tools/publish.sh "$docker_host" ;;
     *) printf 'Unknown workflow: %s\n' "$lane" >&2; exit 2 ;;
 esac

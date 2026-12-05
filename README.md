@@ -89,13 +89,16 @@ skip the clone and `cd` commands:
 ```sh
 git clone https://github.com/numpde/wheelhouse.git
 cd wheelhouse
+make image DOCKER_CONTEXT="$context"
 make package DOCKER_CONTEXT="$context"
 image=wheelhouse:proof
 bundle="$PWD/dist/wheelhouse.pyz"
 ```
 
-This builds the pinned tools image and writes `dist/wheelhouse.pyz` and
-`dist/SHA256SUMS`. Rebuilding replaces those outputs. The image provides Python
+`image` explicitly prepares the pinned tools environment. `package` reads the
+current checkout source and writes `dist/wheelhouse.pyz` and `dist/SHA256SUMS`
+offline in that prepared image; it never builds or pulls an image implicitly.
+Repackaging replaces those outputs. The image provides Python
 and uv for the demonstration; it does not build or deploy your application.
 For application use, prepare your own target image with Python and uv as
 described above, then set `image` to its name before running `lock` below.
@@ -136,6 +139,21 @@ Source builds, dynamic dependencies, and direct dependency
 URLs are unsupported. Publishers must supply separate dependency metadata when
 a verified wheel is unavailable locally. Missing required metadata fails lock
 creation without downloading wheel bytes or replacing the existing lock.
+
+### Select a dependency group in the development source
+
+The current source adds PEP 735 group selection; the pinned v0.2.2 bundle above
+does not include this option. Define groups in `[dependency-groups]`, then add
+`--group NAME` to `lock`. Repeat the option to include multiple groups alongside
+`project.dependencies`. Included groups, normalized names and invalid/cyclic
+references are handled by the already-pinned `packaging` library. Other groups
+are not selected. The lock records the selected group names and the same exact
+target, wheel hashes and metadata evidence used by ungrouped locks.
+
+`acquire --project --package` still prepares an explicit source artifact;
+group selection belongs to environment locking. Acquire and check that
+environment through its resulting lock. A refused group leaves an existing
+lock unchanged, and CLI diagnostics preserve the underlying library cause.
 
 ### Use a prepared wheel or a private candidate
 

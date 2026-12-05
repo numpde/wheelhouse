@@ -19,6 +19,7 @@ import threading
 import token
 import tokenize
 import tomllib
+import traceback
 import urllib.error
 import urllib.request
 import zipfile
@@ -32,6 +33,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import tomli_w
+from packaging.dependency_groups import resolve_dependency_groups
 from packaging.markers import default_environment
 from packaging.metadata import Metadata, parse_email
 from packaging.pylock import PackageWheel, Pylock, is_valid_pylock_path
@@ -83,10 +85,12 @@ def network_policy(metadata_only=False):
 
 
 def atomic_write(path, content):
-    with tempfile.TemporaryDirectory(
-        prefix=f".{path.name}.",  # machine-string: TemporaryDirectory requires a filesystem prefix without expression labels.
-        dir=path.parent,
-    ) as temporary:
+    with (
+        tempfile.TemporaryDirectory(
+            prefix=f".{path.name}.",  # machine-string: TemporaryDirectory requires a filesystem prefix without expression labels.
+            dir=path.parent,
+        ) as temporary
+    ):
         staged = Path(temporary) / path.name
 
         staged.write_bytes(content)
@@ -118,7 +122,14 @@ def marker_fields(marker):
 
 
 def validate_wheel_filename(filename):
-    if ("/" in filename) or ("\\" in filename) or any(((ord(character) < 32) or (ord(character) == 127)) for character in filename):
+    if (
+        ("/" in filename) or
+        ("\\" in filename) or
+        any(
+            ((ord(character) < 32) or (ord(character) == 127))
+            for character in filename
+        )
+    ):
         raise ValueError(f"Unsafe wheel filename: {filename=!r}")
 
 
@@ -181,7 +192,11 @@ def wheel_file(path, digest=None, directory_fd=None):
 
 def wheel_metadata(stream):
     with zipfile.ZipFile(stream) as archive:
-        entries = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA") and (name.count("/") == 1)]
+        entries = [
+            name
+            for name in archive.namelist()
+            if name.endswith(".dist-info/METADATA") and (name.count("/") == 1)
+        ]
 
         if len(entries) != 1:
             raise ValueError("Expected exactly one root .dist-info/METADATA")
@@ -212,7 +227,7 @@ def acquisition_lock(pool):
             ".wheelhouse-acquire.lock",
             os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
             0o644,
-            dir_fd=directory_fd
+            dir_fd=directory_fd,
         )
 
         with os.fdopen(descriptor, "rb") as stream:
@@ -340,13 +355,22 @@ def installation_paths(entries, destination_map):
 
         destination = Path(mapping["destination"])
 
-        if (not destination.is_absolute()) or (str(destination) != mapping["destination"]) or (".." in destination.parts):
+        if (
+            (not destination.is_absolute()) or
+            (str(destination) != mapping["destination"]) or
+            (".." in destination.parts)
+        ):
             raise ValueError(f"A destination must be a canonical absolute path: {destination=!s}")
 
         if destination.name != expected[identity]["filename"]:
             raise ValueError(f"A destination must retain the selected wheel filename: {destination=!s}")
 
-        if any(((destination == other) or (destination in other.parents) or (other in destination.parents)) for other in paths.values()):
+        if any(
+            (
+                ((destination == other) or (destination in other.parents) or (other in destination.parents))
+                for other in paths.values()
+            )
+        ):
             raise ValueError(f"Wheel destinations collide: {destination=!s}")
 
         paths[identity] = destination
@@ -384,7 +408,11 @@ def load_locked(lock):
     expected_target = target_environment(target)
 
     if target != expected_target:
-        differing = sorted(key for key in target.keys() | expected_target.keys() if target.get(key) != expected_target.get(key))
+        differing = sorted(
+            key
+            for key in target.keys() | expected_target.keys()
+            if target.get(key) != expected_target.get(key)
+        )
 
         raise ValueError(f"The lock was created for a different target; differing fields: {differing=!s}")
 
@@ -416,7 +444,6 @@ def load_locked(lock):
 
             if not _sha256_text(digest) or not _sha256_text(evidence.get(digest)):
                 raise ValueError(f"{name=!s} from {wheel.url or wheel.path=!s}: required artifact hash or metadata evidence is absent")
-
 
     return (envelope, document, list(document.select()))
 
@@ -506,7 +533,10 @@ def consume(action, lock, pool, local_output=None, requirements_output=None, des
         atomic_write(requirements_output, pip_requirements(entries, paths).encode("utf-8"))
 
     return {
-        "artifacts": [wheel.filename for (_, wheel) in artifacts],
+        "artifacts": [
+            wheel.filename
+            for (_, wheel) in artifacts
+        ],
         "downloaded": downloaded,
         "artifact_entries": entries,
     }
@@ -533,7 +563,7 @@ class PackageSource:
 
     @property
     def exact(self):
-        return self.sha256 is not None
+        return (self.sha256 is not None)
 
     def listing_url(self, package):
         return self.url if self.is_page else self.url.rstrip("/") + "/" + package + "/"
@@ -576,7 +606,14 @@ def prepare_package(project, package, pool):
         raise ValueError(f"Preparation requires an exact wheel and SHA-256 declaration for {package=!s}")
 
     item = source_artifact(package, source)
-    wheel = PackageWheel(name=item["name"], url=source.url, path=str(source.path) if source.path is not None else None, hashes={"sha256": source.sha256})
+
+    wheel = PackageWheel(
+        name=item["name"],
+        url=source.url,
+        path=str(source.path) if source.path is not None else None,
+        hashes={"sha256": source.sha256},
+    )
+
     downloaded = False
 
     if source.path is not None:
@@ -597,87 +634,116 @@ def prepare_package(project, package, pool):
     return {"artifacts": [item["name"]], "downloaded": [item["name"]] if downloaded else [], "path": str(path)}
 
 
-def read_project(path):
-    with path.open("rb") as stream:
-        data = tomllib.load(stream)
+def read_project(
+    project_file: Path,
+    *,
+    groups: tuple[str, ...] = ()
+) -> tuple[list[str], dict[str, PackageSource], set[str]]:
+    """Read static intent; packaging owns selected dependency-group expansion."""
 
-    project = data.get("project", {})
+    with project_file.open("rb") as stream:
+        project_document = tomllib.load(stream)
 
-    if "dependencies" in project.get("dynamic", []):
+    project_settings = project_document.get("project", {})
+
+    if "dependencies" in project_settings.get("dynamic", []):
         raise ValueError("Dynamic dependencies require a build; supply static project.dependencies")
 
-    dependencies = project.get("dependencies")
+    dependencies = project_settings.get("dependencies")
+
+    if (dependencies is None) and groups:
+        dependencies = []
 
     if not isinstance(dependencies, list) or not all(isinstance(x, str) for x in dependencies):
         raise ValueError("Expected a project.dependencies list of named PEP 508 requirements")
 
-    fields = set()
-    requirements = []
+    if groups:
+        dependencies = [
+            *dependencies,
+            *resolve_dependency_groups(project_document.get("dependency-groups", {}), *groups),
+        ]
 
-    for text in dependencies:
-        requirement = Requirement(text)
+    marker_names = set()
+    requirement_lines = []
 
-        if (requirement.url is not None) or ("\n" in text) or ("\r" in text):
-            raise ValueError(f"Direct URLs and requirements-file directives are unsupported: {text=!s}")
+    for requirement_text in dependencies:
+        requirement = Requirement(requirement_text)
 
-        fields.update(marker_fields(requirement.marker))
-        requirements.append(str(requirement))
+        if (requirement.url is not None) or ("\n" in requirement_text) or ("\r" in requirement_text):
+            raise ValueError(f"Direct URLs and requirements-file directives are unsupported: {requirement_text=!s}")
 
-    if project.get("requires-python") and not SpecifierSet(project["requires-python"]).contains(platform.python_version(), prereleases=True):
-        raise ValueError(f"This interpreter does not satisfy project.requires-python: {project['requires-python']=!s}")
+        marker_names.update(marker_fields(requirement.marker))
+        requirement_lines.append(str(requirement))
 
-    settings = data.get("tool", {}).get("wheelhouse", {})
+    if (
+        project_settings.get("requires-python") and
+        not SpecifierSet(project_settings["requires-python"]).contains(
+            platform.python_version(),
+            prereleases=True
+        )
+    ):
+        raise ValueError(f"This interpreter does not satisfy project.requires-python: {project_settings['requires-python']=!s}")
 
-    if "index" not in settings:
+    source_settings = project_document.get("tool", {}).get("wheelhouse", {})
+
+    if "index" not in source_settings:
         raise ValueError("Declare tool.wheelhouse.index in the project file")
 
-    sources = {"default": PackageSource(settings["index"])}
+    package_sources = {"default": PackageSource(source_settings["index"])}
 
-    for (name, source) in settings.get("sources", {}).items():
-        normalized = canonicalize_name(name, validate=True)
+    for (package_name, source_binding) in source_settings.get("sources", {}).items():
+        normalized_name = canonicalize_name(package_name, validate=True)
 
-        if normalized in sources:
-            raise ValueError(f"Duplicate or reserved package source: {name=!s}")
+        if normalized_name in package_sources:
+            raise ValueError(f"Duplicate or reserved package source: {package_name=!s}")
 
-        if isinstance(source, str):
-            sources[normalized] = PackageSource(source)
-        elif isinstance(source, dict) and (set(source) == {"page"}) and isinstance(source["page"], str):
-            sources[normalized] = PackageSource(source["page"], is_page=True)
-        elif isinstance(source, dict) and (set(source) in ({"wheel", "sha256"}, {"path", "sha256"})):
-            if not _sha256_text(source["sha256"]):
-                raise ValueError(f"Declare a lowercase 64-character SHA-256 for package source {name=!s}")
+        if isinstance(source_binding, str):
+            package_sources[normalized_name] = PackageSource(source_binding)
+        elif (
+            isinstance(source_binding, dict) and
+            (set(source_binding) == {"page"}) and
+            isinstance(source_binding["page"], str)
+        ):
+            package_sources[normalized_name] = PackageSource(source_binding["page"], is_page=True)
+        elif isinstance(source_binding, dict) and (set(source_binding) in ({"wheel", "sha256"}, {"path", "sha256"})):
+            if not _sha256_text(source_binding["sha256"]):
+                raise ValueError(f"Declare a lowercase 64-character SHA-256 for package source {package_name=!s}")
 
-            if "path" in source:
-                if not isinstance(source["path"], str) or (not source["path"]):
-                    raise ValueError(f"Declare a local wheel path for package source {name=!s}")
+            if "path" in source_binding:
+                if not isinstance(source_binding["path"], str) or (not source_binding["path"]):
+                    raise ValueError(f"Declare a local wheel path for package source {package_name=!s}")
 
-                local = Path(os.path.abspath(path.parent / source["path"]))
-                sources[normalized] = PackageSource(path=local, sha256=source["sha256"])
+                local = Path(os.path.abspath(project_file.parent / source_binding["path"]))
+                package_sources[normalized_name] = PackageSource(path=local, sha256=source_binding["sha256"])
             else:
-                if not isinstance(source["wheel"], str):
-                    raise ValueError(f"Declare an HTTPS wheel URL for package source {name=!s}")
+                if not isinstance(source_binding["wheel"], str):
+                    raise ValueError(f"Declare an HTTPS wheel URL for package source {package_name=!s}")
 
-                sources[normalized] = PackageSource(url=source["wheel"], sha256=source["sha256"])
+                package_sources[normalized_name] = PackageSource(
+                    url=source_binding["wheel"],
+                    sha256=source_binding["sha256"]
+                )
         else:
-            raise ValueError(f"Declare an index URL or a table containing only page, wheel/sha256, or path/sha256 for package source {name=!s}")
+            raise ValueError(f"Declare an index URL or a table containing only page, wheel/sha256, or path/sha256 for package source {package_name=!s}")
 
-    for (name, source) in sources.items():
-        if source.url is not None:
-            parts = validate_url(source.url)
+    for (package_name, source_binding) in package_sources.items():
+        if source_binding.url is not None:
+            source_url = validate_url(source_binding.url)
 
-            if parts.fragment or (parts.query and (not source.exact)):
-                raise ValueError(f"Package source URLs must not contain a query or fragment: {source.url=!s}")
+            if source_url.fragment or (source_url.query and (not source_binding.exact)):
+                raise ValueError(f"Package source URLs must not contain a query or fragment: {source_binding.url=!s}")
 
-        if source.exact:
-            source_artifact(name, source)
+        if source_binding.exact:
+            source_artifact(package_name, source_binding)
 
-    return (requirements, sources, fields)
+    return (requirement_lines, package_sources, marker_names)
 
 
-def lock_project(project, pool, output, offline=False):
+def lock_project(project, pool, output, offline=False, *, groups: tuple[str, ...] = ()):
     """Give uv metadata and two views of each declared publisher; never wheel bytes."""
     (project, pool, output) = map(Path, (project, pool, output))
-    (requirements, sources, marker_names) = read_project(project)
+    groups = tuple(dict.fromkeys(canonicalize_name(group, validate=True) for group in groups))
+    (requirements, sources, marker_names) = read_project(project, groups=groups)
 
     if output.resolve().is_relative_to(pool.resolve()):
         raise ValueError("Write the project lock outside the shared wheelhouse")
@@ -700,14 +766,16 @@ def lock_project(project, pool, output, offline=False):
                 result = (response.read(), response.geturl())
         except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
             if isinstance(error, urllib.error.HTTPError):
-                retryable = error.code in (408, 429, 500, 502, 503, 504)
+                retryable = (error.code in (408, 429, 500, 502, 503, 504))
 
                 error.close()
             else:
                 reason = error.reason if isinstance(error, urllib.error.URLError) else error
 
                 if type(reason) is OSError:
-                    retryable = re.fullmatch(r"Tunnel connection failed: (502|503|504) [^\r\n]*", str(reason)) is not None
+                    retryable = (
+                        re.fullmatch(r"Tunnel connection failed: (502|503|504) [^\r\n]*", str(reason)) is not None
+                    )
                 else:
                     retryable = isinstance(reason, (TimeoutError, ConnectionError, IncompleteRead))
 
@@ -836,7 +904,7 @@ def lock_project(project, pool, output, offline=False):
                 "package": name,
                 "version": version,
                 "tags": wheel_tags,
-                "metadata": attrs.get("data-core-metadata", attrs.get("data-dist-info-metadata"))
+                "metadata": attrs.get("data-core-metadata", attrs.get("data-dist-info-metadata")),
             }
 
             if (token in artifacts) and (artifacts[token] != artifact):
@@ -939,26 +1007,38 @@ def lock_project(project, pool, output, offline=False):
                         if not item["tags"].intersection(tags):
                             continue
 
-                        if attrs.get("data-requires-python") and not SpecifierSet(attrs["data-requires-python"]).contains(platform.python_version(), prereleases=True):
+                        if (
+                            attrs.get("data-requires-python") and
+                            not SpecifierSet(
+                                attrs["data-requires-python"]
+                            ).contains(platform.python_version(), prereleases=True)
+                        ):
                             continue
 
                         try:
                             if (item.get("path") is None) and not cached(filename, checksum):
                                 continue
                         except Exception as error:
-                            raise RuntimeError(f"Local wheel {filename=!s} from {item['index']=!s}: {error=!s}") from error
+                            raise RuntimeError(
+                                f"Local wheel {filename=!s} from {item['index']=!s}: {error=!s}"
+                            ) from error
 
                     flags = ''.join(
                         f' {name}="{html.escape(attrs[name] or "", quote=True)}"'  # machine-string: uv parses these HTML attributes; expression labels would change their names and values.
-                        for name in ("data-requires-python", "data-yanked") if name in attrs
+                        for name in ("data-requires-python", "data-yanked")
+                        if name in attrs
                     )
 
                     # Always force metadata requests, including explicit errors for missing sidecars.
                     flags += ' data-core-metadata="true" data-dist-info-metadata="true"'
 
                     fragment = (
-                        f"#sha256={checksum}"  # machine-string: uv parses this URL fragment as a SHA-256 parameter; expression labels would change the hash.
-                    ) if checksum else ""
+                        (
+                            f"#sha256={checksum}"  # machine-string: uv parses this URL fragment as a SHA-256 parameter; expression labels would change the hash.
+                        )
+                        if checksum
+                        else ""
+                    )
 
                     links.append(
                         f'<a href="/wheel/{token}/{quote(filename)}{fragment}"{flags}>{html.escape(filename)}</a>'  # machine-string: uv parses these HTML wheel links; expression labels would change the artifact URLs and markup.
@@ -997,12 +1077,11 @@ def lock_project(project, pool, output, offline=False):
 
             thread.start()
 
-            root = (
-                f"http://127.0.0.1:{server.server_port}"  # machine-string: uv connects to this loopback URL; expression labels would change its authority.
-            )
+            root = f"http://127.0.0.1:{server.server_port}"  # machine-string: uv connects to this loopback URL; expression labels would change its authority.
 
             environment = {
-                key: value for (key, value) in os.environ.items()
+                key: value
+                for (key, value) in os.environ.items()
                 if not key.startswith(("UV_", "PIP_")) and (key != "VIRTUAL_ENV")
             }
 
@@ -1059,9 +1138,15 @@ def lock_project(project, pool, output, offline=False):
             if offline:
                 local_wheels = [str(source.path) for source in sources.values() if source.path is not None]
 
-                raise RuntimeError(f"uv could not resolve dependencies using {local_wheels=!s} and {pool=!s}:\n" f"{resolver_error=!s}")
+                raise RuntimeError(
+                    f"uv could not resolve dependencies using {local_wheels=!s} and {pool=!s}:\n"
+                    f"{resolver_error=!s}"
+                )
 
-            raise RuntimeError(f"uv could not resolve dependencies:\n" f"{resolver_error=!s}")
+            raise RuntimeError(
+                f"uv could not resolve dependencies:\n"
+                f"{resolver_error=!s}"
+            )
 
         document = Pylock.from_dict(tomllib.loads(raw.read_text()))
         (evidence, packages) = ({}, [])
@@ -1083,16 +1168,17 @@ def lock_project(project, pool, output, offline=False):
                 alias = urlsplit(wheel.url)
                 parts = alias.path.strip("/").split("/")
 
-                alias_origin = (
-                    f"{alias.scheme}://{alias.netloc}"  # machine-string: The URL origin comparison requires scheme://authority syntax without expression labels.
-                )
+                alias_origin = f"{alias.scheme}://{alias.netloc}"  # machine-string: The URL origin comparison requires scheme://authority syntax without expression labels.
 
                 if (alias_origin != root) or (len(parts) != 3) or (parts[0] != "wheel"):
                     raise ValueError(f"Unexpected artifact URL from uv for {name=!s}")
 
                 item = artifacts[parts[1]]
 
-                if (unquote(parts[2]) != item["name"]) or ((item["index"], item["package"], item["version"]) != identity):
+                if (
+                    (unquote(parts[2]) != item["name"]) or
+                    ((item["index"], item["package"], item["version"]) != identity)
+                ):
                     raise ValueError(f"Artifact identity changed during resolution for {name=!s}")
 
                 checksum = item["sha256"]
@@ -1100,7 +1186,15 @@ def lock_project(project, pool, output, offline=False):
                 if (wheel.hashes.get("sha256") != checksum) or (checksum is None):
                     raise ValueError(f"uv artifact hash disagrees with publisher for {item['name']=!s}")
 
-                wheels.append(replace(wheel, url=item["url"], path=str(item["path"]) if item.get("path") is not None else None, name=item["name"], upload_time=None))
+                wheels.append(
+                    replace(
+                        wheel,
+                        url=item["url"],
+                        path=str(item["path"]) if item.get("path") is not None else None,
+                        name=item["name"],
+                        upload_time=None,
+                    )
+                )
 
                 # uv may use one wheel's metadata for a version. Every retained wheel
                 # must match those exact bytes before acquisition or offline use.
@@ -1112,8 +1206,11 @@ def lock_project(project, pool, output, offline=False):
             "wheelhouse-lock": 1,
             "target": target_environment(marker_names),
             "resolution": replace(document, packages=packages).to_dict(),
-            "metadata": evidence
+            "metadata": evidence,
         }
+
+        if groups:
+            envelope["groups"] = list(groups)
 
         encoded = (json.dumps(envelope, indent=2, sort_keys=True) + "\n").encode()
 
@@ -1129,12 +1226,33 @@ def main(argv=None):
     for action in ("lock", "acquire", "check"):
         command = subcommands.add_parser(action)
 
-        command.add_argument("--lock", type=Path, required=(action != "acquire"))  # Write the authoritative lock for lock; read it for acquire/check.
-        command.add_argument("--pool", type=Path, required=True)  # Use this shared wheel directory for preference, acquisition and verification.
+        command.add_argument(
+            "--lock",
+            type=Path,
+            required=(action != "acquire")
+        )  # Write the authoritative lock for lock; read it for acquire/check.
+
+        command.add_argument(
+            "--pool",
+            type=Path,
+            required=True
+        )  # Use this shared wheel directory for preference, acquisition and verification.
 
         if action == "lock":
             command.add_argument("--offline", action="store_true")
-            command.add_argument("--project", type=Path, required=True)  # Resolve the dependencies and sources declared by this pyproject.toml.
+
+            command.add_argument(
+                "--group",
+                action="append",
+                default=[],
+                help="Include a PEP 735 group alongside project.dependencies; repeat to select multiple groups",
+            )
+
+            command.add_argument(
+                "--project",
+                type=Path,
+                required=True
+            )  # Resolve the dependencies and sources declared by this pyproject.toml.
         else:
             if action == "acquire":
                 command.add_argument("--project", type=Path)
@@ -1142,32 +1260,51 @@ def main(argv=None):
 
             projections = command.add_mutually_exclusive_group()
 
-            projections.add_argument("--local-lock", type=Path)  # Optionally write a disposable pylock projection with verified local wheel paths.
+            projections.add_argument(
+                "--local-lock",
+                type=Path
+            )  # Optionally write a disposable pylock projection with verified local wheel paths.
 
             if action == "check":
-                projections.add_argument("--requirements", type=Path)  # Write hashed local wheel references for offline pip/uv installation.
-                command.add_argument("--destination-map", type=Path)  # Map the complete selection to absolute installation paths.
+                projections.add_argument(
+                    "--requirements",
+                    type=Path
+                )  # Write hashed local wheel references for offline pip/uv installation.
 
+                command.add_argument(
+                    "--destination-map",
+                    type=Path
+                )  # Map the complete selection to absolute installation paths.
 
     arguments = parser.parse_args(argv)
+    action = arguments.action
 
-    if arguments.action == "acquire":
+    if action == "acquire":
         prepare = (arguments.project is not None) or (arguments.package is not None)
 
-        if prepare and ((arguments.project is None) or (arguments.package is None) or (arguments.lock is not None) or (arguments.local_lock is not None)):
-            parser.error("Use acquire --project PROJECT --package NAME, or acquire --lock LOCK")
+        if prepare:
+            if (arguments.project is None) or (arguments.package is None):
+                parser.error("Source preparation requires --project and --package together")
 
-        if (not prepare) and (arguments.lock is None):
+            if (arguments.lock is not None) or (arguments.local_lock is not None):
+                parser.error("Source preparation does not accept --lock or --local-lock; acquire that environment through its lock separately")
+        elif arguments.lock is None:
             parser.error("acquire requires --lock or --project and --package")
 
     try:
-        if (arguments.action == "acquire") and (arguments.project is not None):
+        if (action == "acquire") and (arguments.project is not None):
             result = prepare_package(arguments.project, arguments.package, arguments.pool)
-        elif arguments.action == "lock":
-            result = lock_project(arguments.project, arguments.pool, arguments.lock, arguments.offline)
+        elif action == "lock":
+            result = lock_project(
+                arguments.project,
+                arguments.pool,
+                arguments.lock,
+                arguments.offline,
+                groups=tuple(arguments.group)
+            )
         else:
             result = consume(
-                arguments.action,
+                action,
                 arguments.lock,
                 arguments.pool,
                 arguments.local_lock,
@@ -1175,7 +1312,8 @@ def main(argv=None):
                 getattr(arguments, "destination_map", None),
             )
     except Exception as error:
-        print(f"wheelhouse: {error=!s}", file=sys.stderr)
+        print(f"wheelhouse: {action=} failed", file=sys.stderr)
+        traceback.print_exception(error, file=sys.stderr)
 
         return 1
 

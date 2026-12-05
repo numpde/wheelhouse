@@ -18,11 +18,11 @@ override operator_inputs := source "$(REPOSITORY_ROOT)/make/operator.sh"
 
 .PHONY: image package test proof tests/repo-checks tests/unit tests/integration publish/release
 image: ## Build the pinned tools image; may use the network. Requires DOCKER_CONTEXT.
-package: ## Build dist/wheelhouse.pyz and its SHA256SUMS; requires DOCKER_CONTEXT.
-test: ## Run all repository and bundle tests; requires DOCKER_CONTEXT.
+package: ## Build the current source bundle offline in the prepared tools image; requires DOCKER_CONTEXT.
+test: ## Run all repository and bundle tests in the prepared tools image; requires DOCKER_CONTEXT.
 proof: test ## Alias for test.
 tests/repo-checks: ## Run formatting, release-note, and bundle checks; requires DOCKER_CONTEXT.
-tests/unit: ## Run artifact tests offline; requires DOCKER_CONTEXT.
+tests/unit: ## Package current source and run artifact tests offline; requires the prepared tools image and DOCKER_CONTEXT.
 tests/integration: ## Acquire online and verify installation offline; requires DOCKER_CONTEXT.
 publish/release: ## Test and publish the newest release note's version; requires DOCKER_CONTEXT.
 image package test tests/repo-checks tests/unit tests/integration publish/release:
