@@ -24,7 +24,7 @@ operation_metadata "$run/inputs/test-image.json" image inspect --format \
     '{"id":{{json .Id}}}' "$image"
 operation_call 'record qualified Tool image' 30 stdio python3 -I -S -B "$tools/image_build.py" test-image "$run"
 source_tree=$run/inputs/repository
-operation_host_identity "$(dirname -- "$tools")" "$image" python "$(id -u)" "$(id -g)"
+operation_host_identity "$(dirname -- "$tools")" "$image" /usr/local/bin/python "$(id -u)" "$(id -g)"
 mkdir "$run/outputs" "$run/outputs/trial"
 common=(--read-only --cap-drop ALL --security-opt no-new-privileges
     --pids-limit 64 --memory 4g --cpus 2 --tmpfs /tmp:rw,nosuid,nodev,size=3g
