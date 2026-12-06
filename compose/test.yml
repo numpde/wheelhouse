@@ -9,7 +9,7 @@ x-test-suites: &test-suites
     pids_limit: 64
     mem_limit: 4g
     cpus: 2
-    tmpfs: [/tmp:rw,nosuid,nodev,size=3g]
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=3g"]
     environment:
       PYTHONPATH: /source
     volumes:
