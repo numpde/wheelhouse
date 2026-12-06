@@ -26,8 +26,10 @@ operation_call 'record qualified Tool image' 30 stdio python3 -I -S -B "$tools/i
 source_tree=$run/inputs/repository
 operation_host_identity "$(dirname -- "$tools")" "$image" /usr/local/bin/python "$(id -u)" "$(id -g)"
 mkdir "$run/outputs" "$run/outputs/trial"
+# Offline proof installs and imports verified native wheels in a temporary venv.
+# Its private scratch therefore needs executable library mappings.
 common=(--read-only --cap-drop ALL --security-opt no-new-privileges
-    --pids-limit 64 --memory 4g --cpus 2 --tmpfs /tmp:rw,nosuid,nodev,size=3g
+    --pids-limit 64 --memory 4g --cpus 2 --tmpfs /tmp:rw,nosuid,nodev,exec,size=3g
     --mount "type=bind,src=$source_tree,dst=/source,readonly"
     --mount "type=bind,src=$run/inputs/test_suite.py,dst=/shared-test-suite.py,readonly"
     --env PYTHONDONTWRITEBYTECODE=1 --env PYTHONPATH=/bundle/wheelhouse.pyz:/source
