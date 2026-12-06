@@ -43,11 +43,11 @@ common+=(--mount "type=bind,src=$run/outputs/wheelhouse.pyz,dst=/bundle/wheelhou
 (cd "$run/outputs" && sha256sum wheelhouse.pyz > SHA256SUMS)
 repo_checks() {
     operation_run untimed "${common[@]}" "${offline[@]}" "$image" -B /shared-test-suite.py \
-        /source/tests/repo-checks --top-level /source/tests/repo-checks --workers 1
+        /source/tests/repo-checks --top-level /source/tests/repo-checks --workers "$REPRO_TEST_WORKERS"
 }
 unit_tests() {
     operation_run untimed "${common[@]}" "${offline[@]}" "$image" -S -B /shared-test-suite.py \
-        /source/tests/unit --top-level /source/tests --workers 1
+        /source/tests/unit --top-level /source/tests --workers "$REPRO_TEST_WORKERS"
 }
 integration_tests() {
     operation_call --controller --acquisition-receipt "$run/logs/online.retired" \
