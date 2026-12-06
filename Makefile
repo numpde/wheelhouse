@@ -1,11 +1,11 @@
 override REPOSITORY_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 override .DEFAULT_GOAL := help
 
-include $(REPOSITORY_ROOT)/make/bootstrap/acquisition/tools/provider.mk
+include $(REPOSITORY_ROOT)/hub/bootstrap/tools/hub.mk
 
 .PHONY: help package proof tests/repo-checks tests/unit tests/integration publish/release
 help: ## List the shared package/build lanes and Tool-specific qualification lanes.
-	@awk -F ':.*## ' '/^[a-z][a-z0-9_./-]*:.*## / { printf "  make %-28s %s\n", $$1, $$2 }' "$(provider_tools)/provider.mk" "$(REPOSITORY_ROOT)/Makefile"
+	@awk -F ':.*## ' '/^[a-z][a-z0-9_./-]*:.*## / { printf "  make %-28s %s\n", $$1, $$2 }' "$(REPOSITORY_ROOT)/hub/bootstrap/tools/hub.mk" "$(REPOSITORY_ROOT)/Makefile"
 
 package: ## Construct the standalone Tool from captured source in the qualified tool image.
 proof: ## Qualify bundle, unit behavior and online-acquire/offline-install topology.

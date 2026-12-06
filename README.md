@@ -98,8 +98,11 @@ make package DOCKER_CONTEXT="$context"
 image=wheelhouse:proof
 ```
 
-The shared source owner must first be acquired into `make/bootstrap/acquisition`.
-Its issued pin and manifest define that distribution. The bootstrap Tool pin in
+Run `make hub/setup NETWORK_INTERFACE=<interface>` to install the host tools
+selected by `hub/release.json`, then `make hub/verify` to authenticate the installed
+release. A warm installation needs no network choice. The tracked cold source
+under `hub/bootstrap` starts setup and ordinary commands lease the selected
+host installation. The bootstrap Tool pin in
 `builds/wheelhouse-release.json` identifies an already public v0.2.0 bundle. It
 resolves the initial base-only maintainer environment without a seed lock; it
 cannot use the new group, constraint or prior-selection options. Publish the
