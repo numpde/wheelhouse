@@ -57,14 +57,14 @@ licenses, and metadata; it does not include Python or uv. No host Python is
 needed for these Docker examples.
 
 With `curl` and `sha256sum` on the host, download the bundle from the pinned
-[v0.2.2 release](https://github.com/numpde/wheelhouse/releases/tag/v0.2.2) and
+[v0.2.1 release](https://github.com/numpde/wheelhouse/releases/tag/v0.2.1) and
 verify it against the recorded checksum below. Use a dedicated folder; these
 commands replace `wheelhouse.pyz` there:
 
 ```sh
-version=v0.2.2
+version=v0.2.1
 release="https://github.com/numpde/wheelhouse/releases/download/$version"
-expected_sha256=fc1ad8e49a719576e132436dd5b91fb054265eb6e779c3c506469909c63fc981
+expected_sha256=205c9341a5fa45969493256cf7e23cd41753ce8b297b99a5e2df406c4d06371e
 mkdir -p vendor/wheelhouse
 curl --fail --location "$release/wheelhouse.pyz" \
   --output vendor/wheelhouse/wheelhouse.pyz
@@ -154,7 +154,7 @@ creation without downloading wheel bytes or replacing the existing lock.
 
 ### Select a dependency group in the development source
 
-The current source adds PEP 735 group selection; the pinned v0.2.2 bundle above
+The current source adds PEP 735 group selection; the pinned v0.2.1 bundle above
 does not include this option. Define groups in `[dependency-groups]`, then add
 `--group NAME` to `lock`. Repeat the option to include multiple groups alongside
 `project.dependencies`. Included groups, normalized names and invalid/cyclic
@@ -169,7 +169,7 @@ lock unchanged, and CLI diagnostics preserve the underlying library cause.
 
 ### Constrain or update a lock in the development source
 
-These options are also development-source capabilities, absent from v0.2.2.
+These options are also development-source capabilities, absent from v0.2.1.
 `lock --constraints FILE` applies an issued hashed requirements file. Each named
 version constraint must have at least one `--hash=sha256:...` value; pip-style
 backslash continuations and environment markers are supported. Both the version
@@ -193,7 +193,7 @@ regular files limited to 8 MiB; final symlinks and special files are rejected.
 
 ### Use a prepared wheel or a private candidate
 
-The following capabilities are included in the pinned v0.2.2 release.
+The following capabilities are included in the pinned v0.2.1 release.
 
 Bind a package to one wheel by declaring `wheel` (an HTTPS URL) and `sha256`,
 or `path` (a local wheel file) and `sha256`. These bindings are exclusive:

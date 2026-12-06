@@ -1,0 +1,7 @@
+# Wheelhouse v0.3.0
+
+Environment locking supports PEP 735 dependency groups, issued hashed constraints and preferences from a previous complete lock. Repeated `--group` arguments select groups alongside project requirements. `--constraints` constrains selected versions and wheel hashes without adding packages or granting new source routes. `--seed-lock` prefers compatible previous versions, and `--upgrade-package` explicitly releases that preference for selected packages. Wheelhouse continues to own resolution, metadata admission, acquisition and offline environment checking.
+
+The maintainer workflow now uses the shared host operation, target declaration and complete environment instead of private build and execution controllers. `publish/release` constructs the standalone bundle from captured source, runs its repository, unit and online-acquisition/offline-installation qualification, then verifies uploaded draft bytes before publication. Package and qualification outputs remain in the printed dated run; the release has no mutable output alias.
+
+Consumers must acquire the new standalone Tool before using its added CLI options. SDK source distribution and Wheelhouse release selection are independent: a source archive does not implicitly supply a Tool version. The initial ungrouped maintainer environment can be resolved by the already-issued Tool; subsequent SDK and provider environment resolution uses this qualified release. Artifact hashes and installation selections come from those operations, not authored placeholders.
