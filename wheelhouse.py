@@ -872,10 +872,8 @@ def lock_project(
     seed_document = None
 
     if seed_lock is not None:
-        (seed_envelope, seed_document) = read_locked(Path(seed_lock), require_target=False)
-
-        if set(seed_envelope.get("groups", [])) != set(groups):
-            raise ValueError("The seed lock must select the same dependency groups as this resolution")
+        # Current roots own the selection; a prior graph supplies only preferences.
+        (_prior_envelope, seed_document) = read_locked(Path(seed_lock), require_target=False)
 
         unknown_upgrades = set(upgrades) - {package.name for package in seed_document.packages}
 
@@ -1073,7 +1071,10 @@ def lock_project(
             if
             (
                 (constraint is None) or
-                ((artifacts[token]["sha256"] in constraint.hashes) and constraint.requirement.specifier.contains(artifacts[token]["version"], prereleases=True))
+                (
+                    (artifacts[token]["sha256"] in constraint.hashes) and
+                    constraint.requirement.specifier.contains(artifacts[token]["version"], prereleases=True)
+                )
             )
         ]
 
@@ -1237,12 +1238,10 @@ def lock_project(
             sanitized_constraints = work / "constraints.txt"
 
             sanitized_constraints.write_text(
-                "\n".join(
-                    (
-                        str(item.requirement)
-                        for item in declared_constraints.values()
-                    )
-                ) + "\n"
+                "\n".join((
+                    str(item.requirement)
+                    for item in declared_constraints.values()
+                )) + "\n"
             )
 
             selection_arguments.extend(("--constraint", str(sanitized_constraints)))
@@ -1329,10 +1328,8 @@ def lock_project(
                     f"{resolver_error=!s}"
                 )
 
-            raise RuntimeError(
-                f"uv could not resolve dependencies:\n"
-                f"{resolver_error=!s}"
-            )
+            raise RuntimeError(f"uv could not resolve dependencies:\n"
+                f"{resolver_error=!s}")
 
         document = Pylock.from_dict(tomllib.loads(raw.read_text()))
         (evidence, packages) = ({}, [])
@@ -1363,7 +1360,9 @@ def lock_project(
 
                 if (
                     (unquote(parts[2]) != item["name"]) or
-                    ((item["index"], item["package"], item["version"]) != identity)
+                    (
+                        (item["index"], item["package"], item["version"]) != identity
+                    )
                 ):
                     raise ValueError(f"Artifact identity changed during resolution for {name=!s}")
 
@@ -1376,7 +1375,10 @@ def lock_project(
 
                 if (
                     (constraint is not None) and
-                    ((checksum not in constraint.hashes) or (not constraint.requirement.specifier.contains(package.version, prereleases=True)))
+                    (
+                        (checksum not in constraint.hashes) or
+                        (not constraint.requirement.specifier.contains(package.version, prereleases=True))
+                    )
                 ):
                     raise ValueError(f"Resolved wheel violates issued constraints for {name=!s} {package.version=!s}")
 

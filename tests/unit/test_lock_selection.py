@@ -232,6 +232,29 @@ class LockSelection(unittest.TestCase):
         self.write_project()
         self.assertEqual({"fixture": "2.0", "sibling": "1.0"}, self.resolve(seed_lock=self.seed_envelope))
 
+    def test_group_changes_keep_compatible_preferences_and_follow_current_roots(self) -> None:
+        self.declaration["project"]["dependencies"] = ["fixture==1.0"]
+
+        self.write_project()
+        self.resolve()
+        self.output.rename(self.seed_envelope)
+        self.declaration["project"]["dependencies"] = ["fixture>=1"]
+        self.declaration["dependency-groups"] = {"scientific": ["sibling>=1"]}
+
+        self.write_project()
+
+        self.assertEqual(
+            {"fixture": "1.0", "sibling": "2.0"},
+            self.resolve(seed_lock=self.seed_envelope, groups=("scientific",)),
+        )
+
+        self.assertEqual(["scientific"], json.loads(self.output.read_bytes())["groups"])
+        self.output.replace(self.seed_envelope)
+        previous_selection = self.seed_envelope.read_bytes()
+
+        self.assertEqual({"fixture": "1.0"}, self.resolve(seed_lock=self.seed_envelope))
+        self.assertEqual(previous_selection, self.seed_envelope.read_bytes())
+
     def test_existing_output_can_seed_its_atomic_replacement(self) -> None:
         self.create_seed()
         self.output.write_bytes(self.seed_envelope.read_bytes())
@@ -336,7 +359,7 @@ class LockSelection(unittest.TestCase):
         self.assertEqual(self.hashes["fixture", "1.0"], fixture_package["wheels"][0]["hashes"]["sha256"])
         self.assertNotEqual(json.loads(self.seed_envelope.read_bytes())["metadata"], current_lock["metadata"])
 
-    def test_invalid_upgrade_and_group_selection_do_not_publish(self) -> None:
+    def test_invalid_upgrade_selection_does_not_publish(self) -> None:
         self.create_seed()
         self.output.write_bytes(b"previous lock_selection")
 
@@ -352,16 +375,6 @@ class LockSelection(unittest.TestCase):
                         wheelhouse.lock_project(self.project, self.pool, self.output, **lock_selection)
 
                 self.assertEqual(b"previous lock_selection", self.output.read_bytes())
-
-        seed_envelope = json.loads(self.seed_envelope.read_bytes())
-        seed_envelope["groups"] = ["another-profile"]
-
-        self.seed_envelope.write_text(json.dumps(seed_envelope))
-
-        with self.assertRaisesRegex(ValueError, "same dependency groups"):
-            self.resolve(seed_lock=self.seed_envelope)
-
-        self.assertEqual(b"previous lock_selection", self.output.read_bytes())
 
     def test_input_links_special_files_and_output_aliases_refuse(self) -> None:
         regular_constraints = self.root / "regular_constraints.txt"
