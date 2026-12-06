@@ -1,4 +1,4 @@
-services:
+x-test-suites: &test-suites
   unit:
     image: "${TEST_IMAGE:?Select the built tool image}"
     user: "${TEST_UID:?}:${TEST_GID:?}"
@@ -17,3 +17,6 @@ services:
     working_dir: /source/tests
     entrypoint: [python]
     command: [-B, /shared-test-suite.py, unit, --top-level, ., --pattern, "${TEST_PATTERN:?}", --workers, "${TEST_WORKERS:?}"]
+
+# Normalize runtime grants from the same suites while retaining their metadata.
+services: *test-suites
