@@ -1,0 +1,58 @@
+{
+  "inputs": {
+    "pyproject.toml": "e8fd1d31418c022abaea628c0b5962fe87e00ee20057058985a056e64ab5d23e"
+  },
+  "metadata": {
+    "188306098d013b691fcadc011abd66727d3c414c571bb01b1a174ba8c983cf90": "66e81ac2e41775b5ebddcfbb9f4ae77158e4c5739fd52d231e14f2fffda9c8de",
+    "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c": "70fdb89fc4d4a9a043bf7372b8972bcc883fddff34ab55e9cf80d73875384763"
+  },
+  "requested-groups": [],
+  "resolution": {
+    "created-by": "uv",
+    "lock-version": "1.0",
+    "packages": [
+      {
+        "index": "https://pypi.org/simple",
+        "name": "packaging",
+        "version": "26.3",
+        "wheels": [
+          {
+            "hashes": {
+              "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
+            },
+            "name": "packaging-26.3-py3-none-any.whl",
+            "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl"
+          }
+        ]
+      },
+      {
+        "index": "https://pypi.org/simple",
+        "name": "tomli-w",
+        "version": "1.2.0",
+        "wheels": [
+          {
+            "hashes": {
+              "sha256": "188306098d013b691fcadc011abd66727d3c414c571bb01b1a174ba8c983cf90"
+            },
+            "name": "tomli_w-1.2.0-py3-none-any.whl",
+            "url": "https://files.pythonhosted.org/packages/c7/18/c86eb8e0202e32dd3df50d43d7ff9854f8e0603945ff398974c1d91ac1ef/tomli_w-1.2.0-py3-none-any.whl"
+          }
+        ]
+      }
+    ],
+    "requires-python": ">=3.13.18"
+  },
+  "target": {
+    "abi": "cpython-313-x86_64-linux-gnu",
+    "implementation_name": "cpython",
+    "implementation_version": "3.13.18",
+    "os_name": "posix",
+    "platform_machine": "x86_64",
+    "platform_python_implementation": "CPython",
+    "platform_system": "Linux",
+    "python_full_version": "3.13.18",
+    "python_version": "3.13",
+    "sys_platform": "linux"
+  },
+  "wheelhouse-lock": 1
+}
