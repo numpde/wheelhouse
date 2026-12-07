@@ -40,7 +40,7 @@ from packaging.markers import default_environment
 from packaging.metadata import Metadata, parse_email
 from packaging.pylock import PackageWheel, Pylock, is_valid_pylock_path
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.specifiers import SpecifierSet
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.tags import sys_tags
 from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 
@@ -269,6 +269,28 @@ def acquisition_lock(pool):
             yield directory_fd
 
 
+def supports_python(python_requirement: str | None) -> bool:
+    """Apply all declared Python bounds to this running interpreter."""
+
+    return (
+        (not python_requirement) or
+        SpecifierSet(python_requirement).contains(
+            platform.python_version(),
+            prereleases=True
+        )
+    )
+
+
+def require_python(metadata_bytes: bytes) -> None:
+    """Refuse incompatible Core Metadata before issuing or consuming a lock."""
+
+    (metadata_fields, _) = parse_email(metadata_bytes)
+    requires_python = metadata_fields.get("requires_python")
+
+    if not supports_python(requires_python):
+        raise ValueError(f"Wheel requires Python {requires_python=!s}; running {platform.python_version()=!s}")
+
+
 def verified_metadata(path, wheel, metadata_digest=None, directory_fd=None):
     """Read metadata only after verifying the exact wheel bytes and identity."""
 
@@ -277,11 +299,7 @@ def verified_metadata(path, wheel, metadata_digest=None, directory_fd=None):
             data = wheel_metadata(stream)
 
         validate_metadata(data, wheel.filename)
-        (raw, _) = parse_email(data)
-        requires_python = raw.get("requires_python")
-
-        if requires_python and not SpecifierSet(requires_python).contains(platform.python_version(), prereleases=True):
-            raise ValueError(f"Wheel requires Python {requires_python=!s}; running {platform.python_version()=!s}")
+        require_python(data)
 
         if (metadata_digest is not None) and (hashlib.sha256(data).hexdigest() != metadata_digest):
             raise ValueError("Embedded METADATA differs from resolution metadata")
@@ -1169,14 +1187,6 @@ def lock_project(
                         if not item["tags"].intersection(tags):
                             continue
 
-                        if (
-                            attrs.get("data-requires-python") and
-                            not SpecifierSet(
-                                attrs["data-requires-python"]
-                            ).contains(platform.python_version(), prereleases=True)
-                        ):
-                            continue
-
                         try:
                             if (item.get("path") is None) and not cached(filename, checksum):
                                 continue
@@ -1184,6 +1194,15 @@ def lock_project(
                             raise RuntimeError(
                                 f"Local wheel {filename=!s} from {item['index']=!s}: {error=!s}"
                             ) from error
+
+                    try:
+                        if not supports_python(attrs.get("data-requires-python")):
+                            continue
+                    except InvalidSpecifier:
+                        # An optional index hint cannot replace the selected Core Metadata.
+                        attrs = attrs.copy()
+
+                        del attrs["data-requires-python"]
 
                     flags = ''.join(
                         f' {name}="{html.escape(attrs[name] or "", quote=True)}"'  # machine-string: uv parses these HTML attributes; expression labels would change their names and values.
@@ -1381,6 +1400,8 @@ def lock_project(
                     )
                 ):
                     raise ValueError(f"Resolved wheel violates issued constraints for {name=!s} {package.version=!s}")
+
+                require_python(metadata(parts[1]))
 
                 wheels.append(
                     replace(

@@ -24,7 +24,7 @@ operation_metadata "$run/inputs/test-image.json" image inspect --format \
     '{"id":{{json .Id}}}' "$image"
 operation_call 'record qualified Tool image' 30 stdio python3 -I -S -B "${HUB_RELEASE_ROOT:?Run through make}/hub/image_build.py" test-image "$run"
 source_tree=$run/inputs/repository
-operation_host_identity "$(dirname -- "$tools")" "$image" /usr/local/bin/python "$(id -u)" "$(id -g)"
+operation_host_identity "$run/inputs/hub" "$image" /usr/local/bin/python "$(id -u)" "$(id -g)"
 mkdir "$run/outputs" "$run/outputs/trial"
 # Offline proof installs and imports verified native wheels in a temporary venv.
 # Its private scratch therefore needs executable library mappings.
@@ -46,8 +46,13 @@ repo_checks() {
         /source/tests/repo-checks --top-level /source/tests/repo-checks --workers "$REPRO_TEST_WORKERS"
 }
 unit_tests() {
-    operation_run untimed "${common[@]}" "${offline[@]}" "$image" -S -B /shared-test-suite.py \
-        /source/tests/unit --top-level /source/tests --workers "$REPRO_TEST_WORKERS"
+    local resolver_path
+    for resolver_path in /usr/local/bin /opt/uv-current/bin; do
+        printf 'Tool artifact suite: uv from %s\n' "$resolver_path"
+        operation_run untimed "${common[@]}" "${offline[@]}" \
+            --env "PATH=$resolver_path:/usr/local/bin:/usr/bin:/bin" "$image" -S -B /shared-test-suite.py \
+            /source/tests/unit --top-level /source/tests --pattern "$REPRO_TEST_PATTERN" --workers "$REPRO_TEST_WORKERS"
+    done
 }
 integration_tests() {
     operation_call --controller --acquisition-receipt "$run/logs/online.retired" \

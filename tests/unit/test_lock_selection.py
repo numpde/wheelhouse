@@ -1,6 +1,7 @@
 """Exercise issued constraints and prior preferences with the installed uv resolver."""
 
 import hashlib
+import html
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+from itertools import product
 
 import tomli_w
 
@@ -49,7 +51,14 @@ class LockSelection(unittest.TestCase):
     def write_project(self) -> None:
         self.project.write_text(tomli_w.dumps(self.declaration))
 
-    def add_wheel(self, *, package_name: str, package_version: str, additional_metadata: bytes = b"") -> None:
+    def add_wheel(
+        self,
+        *,
+        package_name: str,
+        package_version: str,
+        additional_metadata: bytes = b"",
+        requires_python_hint: str | None = None,
+    ) -> None:
         wheel_name = f"{package_name}-{package_version}-py3-none-any.whl"  # machine-string: Python wheel wheel_names require exact distribution and version components.
         publisher_url = "https://releases.example/" + wheel_name
 
@@ -77,10 +86,16 @@ class LockSelection(unittest.TestCase):
         self.resources[publisher_url + ".metadata"] = metadata_bytes
         index_url = "https://publisher.example/simple/" + package_name + "/"
 
+        python_attribute = (
+            f' data-requires-python="{html.escape(requires_python_hint, quote=True)}"'
+            if requires_python_hint is not None
+            else ""
+        )
+
         self.resources[index_url] = (
             self.resources.get(index_url, b"")
             + (
-                f'<a href="{publisher_url}#sha256={wheel_digest}" '
+                f'<a href="{publisher_url}#sha256={wheel_digest}"{python_attribute} '
                 f'data-core-metadata="sha256={hashlib.sha256(metadata_bytes).hexdigest()}">{wheel_name}</a>'  # machine-string: This fixture emits exact wheel metadata, HTML or hashed requirements syntax.
             ).encode()
         )
@@ -150,6 +165,151 @@ class LockSelection(unittest.TestCase):
         )
 
         self.assertEqual({"sha256": first_hash}, selected_lock["wheels"][0]["hashes"])
+
+    def test_malformed_python_hints_do_not_abort_compatible_selection(self) -> None:
+        """Resolve historical and selected malformed hints using compatible metadata."""
+
+        self.add_wheel(
+            package_name="fixture",
+            package_version="0.5.dev0",
+            additional_metadata=b"Requires-Python: >=3\n",
+            requires_python_hint=">= '2.7'",
+        )
+
+        self.declaration["project"]["dependencies"] = ["fixture==2.0", "sibling>=1"]
+
+        self.write_project()
+
+        self.assertEqual({"fixture": "2.0", "sibling": "2.0"}, self.resolve())
+
+        for in_pool in (False, True):
+            with self.subTest(in_pool=in_pool):
+                self.resources["https://publisher.example/simple/fixture/"] = b""
+
+                self.add_wheel(
+                    package_name="fixture",
+                    package_version="2.0",
+                    additional_metadata=b"Requires-Python: >=3\n",
+                    requires_python_hint=">= '2.7'",
+                )
+
+                if in_pool:
+                    wheel_name = "fixture-2.0-py3-none-any.whl"
+
+                    (self.pool / wheel_name).write_bytes(self.resources["https://releases.example/" + wheel_name])
+
+                previous_pool = {wheel_path.name: wheel_path.read_bytes() for wheel_path in self.pool.iterdir()}
+
+                with patch("wheelhouse.urllib.request.urlopen", side_effect=self.fetch):
+                    wheelhouse.lock_project(self.project, self.pool, self.output)
+
+                selected_versions = {
+                    resolved_package["name"]: resolved_package["version"]
+                    for resolved_package in json.loads(self.output.read_bytes())["resolution"]["packages"]
+                }
+
+                self.assertEqual({"fixture": "2.0", "sibling": "2.0"}, selected_versions)
+
+                self.assertEqual(
+                    previous_pool,
+                    {
+                        wheel_path.name: wheel_path.read_bytes()
+                        for wheel_path in self.pool.iterdir()
+                    },
+                )
+
+    def test_resolver_preserves_python_admission_for_candidates(self) -> None:
+        """Select compatible releases in both views and preserve a refused lock's bytes."""
+
+        for (in_pool, python_requirement) in product((False, True), (">=99", "<3", "!=3.*")):
+            with self.subTest(in_pool=in_pool, requires_python=python_requirement):
+                for wheel_path in self.pool.iterdir():
+                    wheel_path.unlink()
+
+                self.resources["https://publisher.example/simple/fixture/"] = b""
+
+                self.add_wheel(
+                    package_name="fixture",
+                    package_version="1.0",
+                    additional_metadata=b"Requires-Python: >=3\n",
+                    requires_python_hint=">=3",
+                )
+
+                self.add_wheel(
+                    package_name="fixture",
+                    package_version="2.0",
+                    additional_metadata=f"Requires-Python: {python_requirement}\n".encode(),
+                    requires_python_hint=python_requirement,
+                )
+
+                if in_pool:
+                    for package_version in ("1.0", "2.0"):
+                        wheel_name = f"fixture-{package_version}-py3-none-any.whl"
+
+                        (self.pool / wheel_name).write_bytes(self.resources["https://releases.example/" + wheel_name])
+
+                previous_pool = {wheel_path.name: wheel_path.read_bytes() for wheel_path in self.pool.iterdir()}
+                self.declaration["project"]["dependencies"] = ["fixture>=1", "sibling>=1"]
+
+                self.write_project()
+
+                with patch("wheelhouse.urllib.request.urlopen", side_effect=self.fetch):
+                    wheelhouse.lock_project(self.project, self.pool, self.output)
+
+                selected_versions = {
+                    resolved_package["name"]: resolved_package["version"]
+                    for resolved_package in json.loads(self.output.read_bytes())["resolution"]["packages"]
+                }
+
+                self.assertEqual({"fixture": "1.0", "sibling": "2.0"}, selected_versions)
+                previous_lock = self.output.read_bytes()
+                self.declaration["project"]["dependencies"] = ["fixture==2.0", "sibling>=1"]
+
+                self.write_project()
+
+                with (
+                    patch("wheelhouse.urllib.request.urlopen", side_effect=self.fetch),
+                    self.assertRaisesRegex(RuntimeError, "uv could not resolve"),
+                ):
+                    wheelhouse.lock_project(self.project, self.pool, self.output)
+
+                self.assertEqual(previous_lock, self.output.read_bytes())
+
+                self.assertEqual(
+                    previous_pool,
+                    {
+                        wheel_path.name: wheel_path.read_bytes()
+                        for wheel_path in self.pool.iterdir()
+                    }
+                )
+
+    def test_selected_metadata_refuses_incompatible_python_despite_optional_hints(self) -> None:
+        """Authoritative metadata refuses a missing, malformed or falsely compatible hint."""
+
+        for python_hint in (None, ">= '2.7'", ">=3"):
+            with self.subTest(python_hint=python_hint):
+                self.resources["https://publisher.example/simple/fixture/"] = b""
+
+                self.add_wheel(
+                    package_name="fixture",
+                    package_version="2.0",
+                    additional_metadata=b"Requires-Python: <3\n",
+                    requires_python_hint=python_hint,
+                )
+
+                self.declaration["project"]["dependencies"] = ["fixture==2.0", "sibling>=1"]
+
+                self.write_project()
+                self.output.write_bytes(b"previous lock")
+
+                with (
+                    patch("wheelhouse.urllib.request.urlopen", side_effect=self.fetch),
+                    self.assertRaisesRegex(ValueError, "Wheel requires Python"),
+                ):
+                    wheelhouse.lock_project(self.project, self.pool, self.output)
+
+                self.assertEqual(b"previous lock", self.output.read_bytes())
+                self.assertEqual([], list(self.pool.iterdir()))
 
     def test_unselected_constraint_does_not_add_an_unrelated_target_restriction(self) -> None:
         self.constraints.write_text(
