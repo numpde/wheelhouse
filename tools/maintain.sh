@@ -17,8 +17,11 @@ operation_call --controller 'capture Tool qualification source' untimed stdio \
 operation_call 'render Tool target' 30 stdio "${engine[@]}" compose --env-file /dev/null \
     --project-directory "$run/inputs/repository" -f "$run/inputs/repository/compose/images.yaml" \
     config --no-path-resolution --format json > "$run/inputs/test-profiles.json"
-operation_call 'select built Tool image' 30 stdio python3 -I -S -B \
-    "${HUB_RELEASE_ROOT:?Run through make}/hub/image_build.py" test-selection "$checkout" "$run" tool "$endpoint"
+# This issued image supplies the interpreter/resolvers. The candidate artifact
+# below is built separately from this operation's captured source.
+operation_call 'select issued Tool test environment' 30 stdio python3 -I -S -B \
+    "${HUB_RELEASE_ROOT:?Run through make}/hub/image_build.py" selected-image "$checkout" tool "$endpoint" \
+    > "$run/inputs/test-image.id"
 read -r image < "$run/inputs/test-image.id"
 operation_metadata "$run/inputs/test-image.json" image inspect --format \
     '{"id":{{json .Id}}}' "$image"

@@ -16,6 +16,7 @@ import sys
 import sysconfig
 import tempfile
 import threading
+import time
 import token
 import tokenize
 import tomllib
@@ -52,6 +53,17 @@ def validate_url(url):
         raise ValueError(f"Expected an HTTPS URL without credentials: {url=!s}")
 
     return parts
+
+
+def transient_tunnel_failure(transport_reason: object) -> bool:
+    """Recognize failed CONNECT responses before a publisher response is open."""
+
+    return (
+        (type(transport_reason) is OSError) and
+        (
+            re.fullmatch(r"Tunnel connection failed: (502|503|504) [^\r\n]*", str(transport_reason)) is not None
+        )
+    )
 
 
 @contextmanager
@@ -335,7 +347,24 @@ def acquire_wheel(wheel, pool, directory_fd, metadata_digest=None):
         staged = Path(temporary) / wheel.filename
 
         try:
-            with urllib.request.urlopen(wheel.url, timeout=60) as source, staged.open("xb") as target:
+            open_attempt_limit = 3
+
+            for open_attempt in range(open_attempt_limit):
+                try:
+                    wheel_response = urllib.request.urlopen(wheel.url, timeout=60)
+
+                    break
+                except urllib.error.URLError as open_error:
+                    if not (
+                        ((open_attempt + 1) < open_attempt_limit) and
+                        (not isinstance(open_error, urllib.error.HTTPError)) and
+                        transient_tunnel_failure(open_error.reason)
+                    ):
+                        raise
+
+                    time.sleep(open_attempt + 1)
+
+            with wheel_response as source, staged.open("xb") as target:
                 shutil.copyfileobj(source, target)
         except Exception as error:
             raise RuntimeError(f"{wheel.filename=!s} from {wheel.url=!s}: {error=!s}") from error
@@ -935,12 +964,13 @@ def lock_project(
             else:
                 reason = error.reason if isinstance(error, urllib.error.URLError) else error
 
-                if type(reason) is OSError:
-                    retryable = (
-                        re.fullmatch(r"Tunnel connection failed: (502|503|504) [^\r\n]*", str(reason)) is not None
+                retryable = (
+                    transient_tunnel_failure(reason) or
+                    isinstance(
+                        reason,
+                        (TimeoutError, ConnectionError, IncompleteRead)
                     )
-                else:
-                    retryable = isinstance(reason, (TimeoutError, ConnectionError, IncompleteRead))
+                )
 
             if retryable:
                 transport_failures[address] = error
